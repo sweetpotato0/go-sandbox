@@ -51,3 +51,25 @@ func TestInvalidRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestRequestArgs(t *testing.T) {
+	cfg := testConfig()
+	cfg.Profiles["variable"] = Profile{Program: "/bin/echo", Args: []string{"--"}, AllowArgs: true}
+	var seen []string
+	r := testRunner(t, cfg, func(ctx context.Context, j invocation, out, errOut io.Writer) (int, error) {
+		seen = append(seen, j.Profile.Args...)
+		return 0, nil
+	})
+	req := Request{Workspace: t.TempDir(), Profile: "task", Args: []string{"one arg"}}
+	if _, err := r.Run(t.Context(), req, Streams{}); !errors.Is(err, ErrArgsNotAllowed) {
+		t.Fatal(err)
+	}
+	req.Profile = "variable"
+	if _, err := r.Run(t.Context(), req, Streams{}); err != nil || len(seen) != 2 || seen[0] != "--" || seen[1] != "one arg" {
+		t.Fatal(seen, err)
+	}
+	req.Args = []string{"a\x00b"}
+	if _, err := r.Run(t.Context(), req, Streams{}); err == nil {
+		t.Fatal("NUL argument accepted")
+	}
+}

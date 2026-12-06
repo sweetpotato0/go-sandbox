@@ -15,6 +15,7 @@ import (
 )
 
 var (
+	ErrArgsNotAllowed   = errors.New("profile does not accept additional arguments")
 	ErrBusy             = errors.New("sandbox queue is full")
 	ErrClosed           = errors.New("sandbox runner is closed")
 	ErrUnsupportedLimit = errors.New("sandbox resource limit is unsupported")
@@ -24,9 +25,10 @@ var (
 // Paths and the program must be absolute. Only trusted service configuration
 // should supply profiles. Changes in the workspace are visible to its owner.
 type Profile struct {
-	Program  string
-	Args     []string
-	ReadOnly []string
+	Program   string
+	Args      []string
+	ReadOnly  []string
+	AllowArgs bool // Allow the caller to append literal argv entries after Args.
 }
 
 // Limits are optional hard limits for each task. Zero leaves a limit unset.
@@ -48,6 +50,7 @@ type Config struct {
 type Request struct {
 	Workspace string // Existing absolute directory the caller has authorized.
 	Profile   string
+	Args      []string
 }
 type Streams struct{ Stdout, Stderr io.Writer }
 type Result struct {
@@ -136,6 +139,17 @@ func (r *Runner) Run(ctx context.Context, req Request, streams Streams) (result 
 	p, ok := r.config.Profiles[req.Profile]
 	if !ok {
 		return result, fmt.Errorf("unknown sandbox profile %q", req.Profile)
+	}
+	if len(req.Args) > 0 {
+		if !p.AllowArgs {
+			return result, ErrArgsNotAllowed
+		}
+		for _, arg := range req.Args {
+			if strings.IndexByte(arg, 0) >= 0 {
+				return result, errors.New("argument contains NUL")
+			}
+		}
+		p.Args = slices.Concat(p.Args, req.Args)
 	}
 	if !filepath.IsAbs(req.Workspace) {
 		return result, errors.New("workspace must be an absolute path")
