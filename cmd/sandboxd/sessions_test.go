@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -180,18 +181,29 @@ func TestDeleteInterruptsStalledUpload(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close()
-	_, err = fmt.Fprintf(conn, "PUT %s/files?path=partial HTTP/1.1\r\nHost: %s\r\nAuthorization: Bearer native-key\r\nTransfer-Encoding: chunked\r\n\r\n6\r\nprefix\r\n", path, target)
+	if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	_, err = fmt.Fprintf(conn, "PUT %s/files?path=partial HTTP/1.1\r\nHost: %s\r\nAuthorization: Bearer native-key\r\nTransfer-Encoding: chunked\r\nExpect: 100-continue\r\n\r\n", path, target)
 	if err != nil {
 		t.Fatal(err)
 	}
-	until := time.Now().Add(time.Second)
-	for request("GET", path+"/files?path=other").StatusCode != 429 {
-		if time.Now().After(until) {
-			t.Fatal("upload did not acquire session")
-		}
-		time.Sleep(time.Millisecond)
+	// 服务器首次读取请求体时发送 100，此时上传已占用会话。提前轮询 GET 会与上传争抢名额。
+	ready, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err != nil {
+		t.Fatal(err)
 	}
-	// Keep the upload socket open and its chunk stream unfinished until DELETE returns.
+	ready.Body.Close()
+	if ready.StatusCode != http.StatusContinue {
+		t.Fatal(ready.Status)
+	}
+	if _, err := io.WriteString(conn, "6\r\nprefix\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	if resp := request("GET", path+"/files?path=other"); resp.StatusCode != http.StatusTooManyRequests {
+		t.Fatal(resp.Status)
+	}
+	// 在 DELETE 返回前保持分块上传未完成。
 	start := time.Now()
 	if resp := request("DELETE", path); resp.StatusCode != 204 {
 		t.Fatal(resp.Status)
