@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"testing/iotest"
 	"time"
@@ -144,5 +145,56 @@ func TestResultTruncation(t *testing.T) {
 	code, err = report(sandbox.Result{ExitCode: -1}, io.Discard)
 	if code != 1 || err == nil {
 		t.Fatalf("没有退出状态时返回 %d %v", code, err)
+	}
+}
+
+type failingOutput struct{}
+
+func (failingOutput) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }
+
+func TestScriptInfrastructureFailures(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := readSource(ctx, strings.NewReader("")); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	if _, err := report(sandbox.Result{Truncated: true}, failingOutput{}); !errors.Is(err, io.ErrClosedPipe) {
+		t.Fatal(err)
+	}
+	t.Setenv("SANDBOX_PYTHON", "/missing/python")
+	if code, err := run(t.Context(), []string{"python"}, strings.NewReader("print(1)"), io.Discard, io.Discard); code != 1 || err == nil {
+		t.Fatal(code, err)
+	}
+	t.Setenv("TMPDIR", filepath.Join(t.TempDir(), "missing"))
+	if code, err := run(t.Context(), []string{"shell"}, strings.NewReader("true"), io.Discard, io.Discard); code != 1 || err == nil {
+		t.Fatal(code, err)
+	}
+}
+
+// 模拟执行期间挂载点消失，验证工作流退出后保留清理错误。
+type lostVolume struct {
+	mount string
+}
+
+func (v lostVolume) Write(p []byte) (int, error) {
+	if err := os.Rename(v.mount, v.mount+".detached"); err != nil {
+		return 0, err
+	}
+	if err := os.WriteFile(v.mount, nil, 0600); err != nil {
+		return 0, err
+	}
+	return len(p), nil
+}
+
+func TestLostWorkspaceAtShutdown(t *testing.T) {
+	requireBackend(t)
+	mount := filepath.Join(t.TempDir(), "volume")
+	if err := os.Mkdir(mount, 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TMPDIR", mount)
+	code, err := run(t.Context(), []string{"shell"}, strings.NewReader("printf ok"), lostVolume{mount}, io.Discard)
+	if code != 1 || !errors.Is(err, syscall.ENOTDIR) {
+		t.Fatal(code, err)
 	}
 }

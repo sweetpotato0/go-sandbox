@@ -57,10 +57,17 @@ def smoke(tmp, env):
         (MODULES[1], "./report", [([], "[]", 0), ([], "{", 1)]),
         (MODULES[1], "./network", [([], "", 2), (["unknown"], "", 1), (["local-get"], "", 0)]),
     ]
+    if platform.system() == "Linux":
+        commands.append((MODULES[0], "./cmd/sandbox-net", [([], "", 125)]))
     for i, (module, pkg, cases) in enumerate(commands):
         exe = tmp / f"example-{i}"
         subprocess.run(["go", "build", "-cover", "-covermode=atomic", "-o", exe, pkg],
                        check=True, cwd=module, env=env)
+        if module == MODULES[1] and pkg == ".":
+            failed = subprocess.run([exe], capture_output=True, text=True,
+                                    env=dict(env, TMPDIR=str(tmp / "missing-volume")))
+            if failed.returncode != 1 or not failed.stderr:
+                raise RuntimeError("演示服务应报告工作卷创建失败")
         for args, data, expected in cases:
             cp = subprocess.run([exe, *args], input=data, capture_output=True,
                                 text=True, env=env, timeout=90)

@@ -35,3 +35,18 @@ func TestSharedExecutorAndFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestReportRejectsUnavailableStorageAndInterpreter(t *testing.T) {
+	e, err := script.New(script.Config{Python: script.PythonConfig{Program: "/absent/python"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	if err := writeReport(t.Context(), e, strings.NewReader("[]"), io.Discard); err == nil {
+		t.Fatal("缺少解释器仍生成报表")
+	}
+	t.Setenv("TMPDIR", t.TempDir()+"/missing")
+	if err := report(t.Context(), strings.NewReader("[]"), io.Discard); err == nil {
+		t.Fatal("缺少临时目录仍生成报表")
+	}
+}
