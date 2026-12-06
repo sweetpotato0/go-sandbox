@@ -42,21 +42,22 @@ func authority(raw string) (string, error) {
 		}
 		return net.JoinHostPort(addr.String(), port), nil
 	}
-	host = strings.ToLower(strings.TrimSuffix(host, "."))
-	if len(host) > 253 || strings.Contains(raw, "[") {
+	name := strings.TrimSuffix(host, ".")
+	if len(name) > 253 || strings.Contains(raw, "[") {
 		return "", errors.New("invalid DNS name")
 	}
-	for _, label := range strings.Split(host, ".") {
+	for _, label := range strings.Split(name, ".") {
 		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
 			return "", errors.New("invalid DNS label")
 		}
 		for _, r := range label {
-			if !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-') {
+			if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-') {
 				return "", errors.New("invalid DNS label")
 			}
 		}
 	}
-	return net.JoinHostPort(host, port), nil
+	// A trailing dot instructs the resolver to skip DNS search suffixes.
+	return net.JoinHostPort(strings.ToLower(host), port), nil
 }
 
 type egressProxy struct {
@@ -76,7 +77,11 @@ func newEgressProxy(parent context.Context, grants []string) *egressProxy {
 	ctx, cancel := context.WithCancel(parent)
 	token := rand.Text()
 	auth := "Basic " + base64.StdEncoding.EncodeToString([]byte("sandbox:"+token))
-	p := &egressProxy{ctx: ctx, cancel: cancel, token: token, auth: auth, allowed: make(map[string]bool, len(grants))}
+	p := &egressProxy{
+		ctx: ctx, cancel: cancel,
+		token: token, auth: auth,
+		allowed: make(map[string]bool, len(grants)),
+	}
 	for _, name := range grants {
 		p.allowed[name] = true
 	}
@@ -89,7 +94,13 @@ func newEgressProxy(parent context.Context, grants []string) *egressProxy {
 		ResponseHeaderTimeout:  30 * time.Second,
 		MaxResponseHeaderBytes: 64 << 10,
 	}
-	p.server = &http.Server{Handler: p, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 15 * time.Second, MaxHeaderBytes: 32 << 10, BaseContext: func(net.Listener) context.Context { return ctx }}
+	p.server = &http.Server{
+		Handler:           p,
+		ReadHeaderTimeout: 5 * time.Second,
+		IdleTimeout:       15 * time.Second,
+		MaxHeaderBytes:    32 << 10,
+		BaseContext:       func(net.Listener) context.Context { return ctx },
+	}
 	return p
 }
 

@@ -223,3 +223,17 @@ func TestProxyStreamsEventsAndPreservesRequestedHost(t *testing.T) {
 		t.Fatalf("first event %q: %v", data, err)
 	}
 }
+
+func TestPolicyPreservesAbsoluteDNSGrants(t *testing.T) {
+	rooted, err := authority("API.Example.:443")
+	if err != nil || rooted != "api.example.:443" {
+		t.Fatalf("absolute DNS grant became %q: %v", rooted, err)
+	}
+	unrooted, err := authority("api.example:443")
+	if err != nil || unrooted == rooted {
+		t.Fatal("absolute and search-relative DNS names must remain distinct")
+	}
+	if _, err := authority("K.example:443"); err == nil {
+		t.Fatal("accepted non-ASCII configuration as an ASCII grant")
+	}
+}
