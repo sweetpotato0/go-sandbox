@@ -119,6 +119,48 @@ PYTHON
 
 每次运行命令行示例或调用 `e.Run` 都会创建新会话。业务服务通过 `e.NewSession(ctx)` 连续运行多段 `python-project` 源码时，成功安装一次即可复用。如果 pip 安装失败，同一会话仍可读回文件；修复依赖后创建新会话重试。内置包默认关闭，启用后，部署方提供的同名包优先。
 
+## 在线安装 pandas，包源由宿主选择
+
+业务在创建执行器时传入 HTTPS 索引地址；地址留空使用公共 PyPI。包索引可能把 wheel 放在另一台文件服务器上。下载站不固定时，`NetworkPolicy{AllowAll: true}` 允许代理连接任意宿主可达的主机和 TCP 端口，包括内网。安装使用 `Python.Index.Network`，执行脚本使用 `Config.Network` 中对应的模式。只配置前者时，模型脚本仍离线。两者都开启时，使用代理的 Python HTTP 客户端可以在脚本运行时访问网络。
+
+```go
+egress := sandbox.NetworkPolicy{AllowAll: true}
+cfg := script.Config{
+    MaxDuration: 3 * time.Minute,
+    Python: script.PythonConfig{Index: &script.PackageIndex{
+        URL:              os.Getenv("PIP_INDEX_URL"),
+        RequirementsFile: requirementsPath, // 宿主服务管理的绝对路径
+        Network:          egress,
+    }},
+    Network: map[string]sandbox.NetworkPolicy{
+        "python-project": egress, // 给已安装依赖的脚本开通出站
+        "python":         egress,
+        "shell":          egress,
+    },
+}
+engine, err := script.New(cfg)
+if err != nil {
+    return err
+}
+defer engine.Close()
+result, err := engine.Run(ctx, "python-project", source, sandbox.Streams{Stdout: stdout, Stderr: stderr})
+```
+
+以下命令从仓库根目录开始，安装 pandas、NumPy 和所需的 wheel，再读取 CSV 并按地区求和。示例版本用于 Python 3.9–3.12；PyPI 和镜像需要提供与目标解释器、架构和系统相容的 wheel。
+
+```sh
+cd examples/service
+SANDBOX_PIP_ALLOW='*' \
+SANDBOX_SCRIPT_ALLOW='*' \
+SANDBOX_PIP_REQUIREMENTS="$PWD/runscript/pandas/requirements.txt" \
+SANDBOX_MAX_DURATION=3m \
+go run ./runscript python-project < runscript/pandas/sample.py
+```
+
+预期输出为 `{'east': 35, 'west': 7}`。只给 pip 联网时，省略 `SANDBOX_SCRIPT_ALLOW` 即可。切换包源时设置 `SANDBOX_PIP_INDEX_URL` 为镜像的 HTTPS simple 地址；内部 CA 可通过 `SANDBOX_PIP_CA` 指定 PEM 文件。已知只需公共 PyPI 时，可以设置 `SANDBOX_PIP_ALLOW='pypi.org:443,files.pythonhosted.org:443'`。在线模式支持普通 requirements；需要锁定全部依赖时使用 `RequireHashes: true` 和带 SHA-256 的完整锁文件。
+
+每个新工作区在首次使用 `python-project` 时安装一次，复用同一会话可以复用已安装的 pandas。DNS 和出站 TCP 连接由 Go 服务所在机器发起，容器的网络策略、DNS 与证书信任仍需允许访问所选源。沙箱提供 HTTP 正向代理及 HTTPS CONNECT，原始套接字、UDP 和入站端口沿用平台的隔离策略。
+
 ## 工作卷、出口和排队
 
 在业务服务启动时把受信任的工作卷及各脚本模式允许访问的主机交给执行器。例如采用以下配置，指定服务账号拥有的绝对目录，并对 Python 脚本开放一个 HTTPS 目标。
@@ -144,6 +186,12 @@ config := script.Config{
 
 | 命令行环境变量 | Go 字段 | 用途 |
 | --- | --- | --- |
+| `SANDBOX_PIP_INDEX_URL` | `Python.Index.URL` | 运行时选用的 HTTPS simple 索引地址，留空使用公共 PyPI。 |
+| `SANDBOX_PIP_REQUIREMENTS` | `Python.Index.RequirementsFile` | 部署方维护的在线安装依赖文件的绝对路径。 |
+| `SANDBOX_PIP_ALLOW` | `Python.Index.Network` | 安装阶段可达的主机和端口，逗号分隔。单独的 `*` 允许任意目标。 |
+| `SANDBOX_PIP_CA` | `Python.Index.CAFile` | 私有 HTTPS 索引的 PEM CA 文件绝对路径。 |
+| `SANDBOX_SCRIPT_ALLOW` | `Config.Network` | 命令行示例的脚本出口，语法同安装白名单，默认离线。 |
+| `SANDBOX_MAX_DURATION` | `Config.MaxDuration` | 每条命令的时限，例如 `3m`。 |
 | `SANDBOX_PYTHON_BUILTINS` | `Builtins` | 设为 `1` 启用随 Go 库分发的 jmespath 和 tabulate。 |
 | `SANDBOX_PYTHON` | `Program` | 受信 Python 可执行文件的绝对路径。Linux 默认使用 `/usr/bin/python3`，macOS 自动查找 Xcode 或 Command Line Tools 的 Python framework。 |
 | `SANDBOX_PYTHON_READONLY` | `ReadOnly` | 解释器需要的额外只读路径。命令行在 Linux 和 macOS 上使用冒号分隔，Go API 使用字符串切片。自定义 Python 时按其安装布局授权标准库和动态库。 |

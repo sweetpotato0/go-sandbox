@@ -75,7 +75,11 @@ printf '%s\n' 'print(sum([2, 3, 5]))' | go run ./runscript python
 printf '%s\n' 'echo hello' | go run ./runscript shell
 ```
 
-[解释器配置、两种依赖安装方式与部署示例](examples/service/runscript/README.md)
+[解释器配置、在线或离线安装与部署示例](examples/service/runscript/README.md)
+
+### 包源和下载域名不固定时
+
+使用 `script.PythonConfig.Index` 指定宿主的 requirements 文件和运行时选用的 HTTPS 索引，索引地址为空时使用 PyPI。`Index.Network.AllowAll = true` 允许 pip 通过代理访问任意目标；需要让生成的脚本也联网时，再设置 `Config.Network["python-project"] = sandbox.NetworkPolicy{AllowAll: true}`。脚本处理本地数据只需开启安装出口。小容器可在同一会话内运行多段脚本，复用已安装的依赖。[可直接运行的 pandas 示例与完整 Go 配置](examples/service/runscript/README.md#在线安装-pandas包源由宿主选择)
 
 ### 同一业务任务连续执行 Python 和 Shell
 
