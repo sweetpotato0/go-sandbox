@@ -182,7 +182,7 @@ func (r *Runner) Run(ctx context.Context, req Request, streams Streams) (result 
 	if err != nil {
 		return result, err
 	}
-	defer func() { err = errors.Join(err, os.RemoveAll(scratch)) }()
+	defer func() { err = errors.Join(err, removeManagedDir(scratch)) }()
 	if cause := context.Cause(timed); cause != nil {
 		return result, cause
 	}

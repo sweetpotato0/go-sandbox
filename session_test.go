@@ -173,3 +173,48 @@ func TestManagerInvalidOptions(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestReadOnlyWorkspaceAndScratchCanBeRemoved(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("permission regression requires an unprivileged service account")
+	}
+	base := t.TempDir()
+	outside := t.TempDir()
+	userFile := filepath.Join(outside, "protected")
+	if err := os.WriteFile(userFile, []byte("kept"), 0400); err != nil {
+		t.Fatal(err)
+	}
+	m, _ := managerFixture(t, ManagerOptions{BaseDir: base}, func(ctx context.Context, j invocation, _, _ io.Writer) (int, error) {
+		for _, tree := range []string{j.Workspace, j.Scratch} {
+			dir := filepath.Join(tree, "cache", "child")
+			if err := os.MkdirAll(dir, 0700); err != nil {
+				return -1, err
+			}
+			if err := os.Symlink(outside, filepath.Join(dir, "link")); err != nil {
+				return -1, err
+			}
+			if err := os.WriteFile(filepath.Join(dir, "cached"), []byte("abc"), 0400); err != nil {
+				return -1, err
+			}
+			if err := os.Chmod(filepath.Dir(dir), 0000); err != nil {
+				return -1, err
+			}
+		}
+		return 0, nil
+	})
+	s, err := m.Create(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Run(t.Context(), "task", nil, Streams{}); err != nil {
+		t.Error(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Error(err)
+		_ = os.Chmod(filepath.Join(s.path, "cache"), 0700)
+	}
+	st, err := os.Stat(userFile)
+	if err != nil || st.Mode().Perm() != 0400 {
+		t.Fatal(st, err)
+	}
+}

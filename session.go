@@ -208,7 +208,7 @@ func (s *Session) Close() error {
 	if active != nil {
 		<-active
 	}
-	if err := os.RemoveAll(s.path); err != nil {
+	if err := removeManagedDir(s.path); err != nil {
 		return fmt.Errorf("remove session workspace: %w", err)
 	}
 	s.manager.mu.Lock()
