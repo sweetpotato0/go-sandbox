@@ -26,7 +26,7 @@ type ManagerOptions struct {
 type Manager struct {
 	runner   *Runner
 	opts     ManagerOptions
-	dir      string
+	storage  *sessionStorage
 	mu       sync.Mutex
 	closed   bool
 	sessions map[string]*Session
@@ -54,11 +54,11 @@ func NewManager(r *Runner, opts ManagerOptions) (*Manager, error) {
 	if opts.BaseDir != "" && !filepath.IsAbs(opts.BaseDir) {
 		return nil, errors.New("base directory must be absolute")
 	}
-	dir, err := os.MkdirTemp(opts.BaseDir, "go-sandbox-sessions-")
+	storage, err := openSessionStorage(opts.BaseDir)
 	if err != nil {
 		return nil, err
 	}
-	return &Manager{runner: r, opts: opts, dir: dir, sessions: make(map[string]*Session)}, nil
+	return &Manager{runner: r, opts: opts, storage: storage, sessions: make(map[string]*Session)}, nil
 }
 
 // Create returns a private empty workspace with a fresh identity and filesystem.
@@ -75,7 +75,7 @@ func (m *Manager) Create(ctx context.Context) (*Session, error) {
 		return nil, ErrBusy
 	}
 	id := rand.Text()
-	path := filepath.Join(m.dir, id)
+	path := filepath.Join(m.storage.path, id)
 	if err := os.Mkdir(path, 0700); err != nil {
 		return nil, err
 	}
@@ -120,11 +120,7 @@ func (m *Manager) Close() error {
 	if err != nil {
 		return err
 	}
-	err = os.Remove(m.dir)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	return err
+	return m.storage.close()
 }
 
 // Session retains workspace files across commands. At most one operation

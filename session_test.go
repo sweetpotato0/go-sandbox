@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -216,5 +217,89 @@ func TestReadOnlyWorkspaceAndScratchCanBeRemoved(t *testing.T) {
 	st, err := os.Stat(userFile)
 	if err != nil || st.Mode().Perm() != 0400 {
 		t.Fatal(st, err)
+	}
+}
+
+func TestSessionHandleLifetime(t *testing.T) {
+	m, r := managerFixture(t, ManagerOptions{}, nil)
+	s, err := m.Create(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-s.Done():
+		t.Fatal("new session already closed")
+	default:
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err = s.Run(ctx, "task", nil, Streams{}); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	if _, err = s.Run(t.Context(), "unknown", nil, Streams{}); err == nil {
+		t.Fatal("unknown profile accepted")
+	}
+	if err = s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-s.Done():
+	default:
+		t.Fatal("Close did not signal Done")
+	}
+	r.Close()
+	if got, err := NewManager(r, ManagerOptions{}); !errors.Is(err, ErrClosed) {
+		t.Fatal(got, err)
+	}
+	if _, err = m.Create(t.Context()); !errors.Is(err, ErrClosed) {
+		t.Fatal(err)
+	}
+}
+
+func TestRemovedWorkspaceAndMissingStorage(t *testing.T) {
+	m, _ := managerFixture(t, ManagerOptions{}, nil)
+	s, err := m.Create(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A deployment can lose its scratch mount while the service is running.
+	if err := os.Remove(s.path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.WriteFile(t.Context(), "a", strings.NewReader("data")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	if _, err = s.ReadFile(t.Context(), "a", io.Discard); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(m.storage.path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Create(t.Context()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+}
+
+func TestRegularFilesAndMissingDirsDuringCleanup(t *testing.T) {
+	parent := t.TempDir()
+	root, err := os.OpenRoot(parent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	if err = unlockTree(root, "missing"); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(parent, "file"), nil, 0400); err != nil {
+		t.Fatal(err)
+	}
+	if err = unlockTree(root, "file"); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(filepath.Join(parent, "file")); err != nil || info.Mode().Perm() != 0400 {
+		t.Fatal(info, err)
 	}
 }
