@@ -87,10 +87,10 @@ func TestSessionSharesFilesAcrossProcesses(t *testing.T) {
 	}
 	separate := openSession(t, e)
 	runSession(t, separate, "shell", "test ! -e output")
-	if _, err := e.NewSession(t.Context()); !errors.Is(err, sandbox.ErrBusy) {
+	if _, err := e.NewSession(t.Context()); !errors.Is(err, sandbox.ErrSessionCapacity) || !errors.Is(err, sandbox.ErrBusy) {
 		t.Fatal(err)
 	}
-	if _, err := e.Run(t.Context(), "shell", "exit 0", sandbox.Streams{}); !errors.Is(err, sandbox.ErrBusy) {
+	if _, err := e.Run(t.Context(), "shell", "exit 0", sandbox.Streams{}); !errors.Is(err, sandbox.ErrSessionCapacity) {
 		t.Fatal(err)
 	}
 	if err := s.Close(); err != nil {
@@ -128,7 +128,7 @@ func TestSessionRefusesOverlapsAndCloseInterruptsRun(t *testing.T) {
 	case <-time.After(8 * time.Second):
 		t.Fatal("等待启动超时")
 	}
-	if _, err := s.WriteFile(t.Context(), "x", strings.NewReader("x")); !errors.Is(err, sandbox.ErrBusy) {
+	if _, err := s.WriteFile(t.Context(), "x", strings.NewReader("x")); !errors.Is(err, sandbox.ErrSessionBusy) {
 		t.Fatal(err)
 	}
 	if _, err := s.ReadFile(t.Context(), "script", io.Discard); !errors.Is(err, sandbox.ErrBusy) {
@@ -238,7 +238,7 @@ func TestSessionPackageSetupRejectsOccupiedDirectory(t *testing.T) {
 }
 
 func TestSessionCanInstallAfterQueueFull(t *testing.T) {
-	checkInstallRetry(t, -1, sandbox.ErrBusy)
+	checkInstallRetry(t, -1, sandbox.ErrQueueFull)
 }
 
 func TestSessionCanInstallAfterQueueTimeout(t *testing.T) {
@@ -266,7 +266,11 @@ func checkInstallRetry(t *testing.T, maxQueued int, want error) {
 	const source = "import demo_greeter\nprint(demo_greeter.message)"
 	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer cancel()
-	if _, err := s.Run(ctx, "python-project", source, sandbox.Streams{}); !errors.Is(err, want) {
+	result, err := s.Run(ctx, "python-project", source, sandbox.Streams{})
+	if want == context.DeadlineExceeded && result.QueueDuration <= 0 {
+		t.Fatal("未记录安装阶段排队时间", result)
+	}
+	if !errors.Is(err, want) {
 		t.Fatal(err)
 	}
 	if err := first.Close(); err != nil {

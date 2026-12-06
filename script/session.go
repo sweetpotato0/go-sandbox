@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"sync"
+	"time"
 
 	"example.com/go-sandbox"
 )
@@ -32,7 +33,7 @@ func (e *Executor) NewSession(ctx context.Context) (*Session, error) {
 // python-project 在首次执行时安装至 deps 子目录。安装失败后可读回产物，在新会话重试。
 func (s *Session) Run(ctx context.Context, profile, source string, streams sandbox.Streams) (sandbox.Result, error) {
 	if !s.mu.TryLock() {
-		return sandbox.Result{ExitCode: -1}, sandbox.ErrBusy
+		return sandbox.Result{ExitCode: -1}, sandbox.ErrSessionBusy
 	}
 	defer s.mu.Unlock()
 	if err := s.e.checkScript(profile, source); err != nil {
@@ -46,25 +47,28 @@ func (s *Session) run(ctx context.Context, profile, source string, streams sandb
 	if err := s.workspace.WriteScript(ctx, source); err != nil {
 		return sandbox.Result{ExitCode: -1}, err
 	}
+	var installWait time.Duration
 	if profile == "python-project" {
 		if !s.installAttempted {
-			s.installErr = installProject(ctx, s.workspace)
+			installWait, s.installErr = installProject(ctx, s.workspace)
 			// 取消可能发生在排队或启动途中。下次尝试先独占创建 deps，
 			// 已经开始安装的会话因此不会使用或覆盖部分安装的依赖。
 			s.installAttempted = !errors.Is(s.installErr, sandbox.ErrBusy) &&
 				!errors.Is(s.installErr, context.Canceled) && !errors.Is(s.installErr, context.DeadlineExceeded)
 		}
 		if s.installErr != nil {
-			return sandbox.Result{ExitCode: -1}, s.installErr
+			return sandbox.Result{ExitCode: -1, QueueDuration: installWait}, s.installErr
 		}
 	}
-	return s.workspace.Run(ctx, profile, nil, streams)
+	result, err := s.workspace.Run(ctx, profile, nil, streams)
+	result.QueueDuration += installWait
+	return result, err
 }
 
 // WriteFile 从 src 上传工作区相对路径，按需创建父目录。失败时保留已有文件。
 func (s *Session) WriteFile(ctx context.Context, name string, src io.Reader) (int64, error) {
 	if !s.mu.TryLock() {
-		return 0, sandbox.ErrBusy
+		return 0, sandbox.ErrSessionBusy
 	}
 	defer s.mu.Unlock()
 	return s.workspace.WriteFile(ctx, name, src)
@@ -73,7 +77,7 @@ func (s *Session) WriteFile(ctx context.Context, name string, src io.Reader) (in
 // ReadFile 将工作区内的普通文件写至 dst。单次传输上限由 Config.MaxFileBytes 控制。
 func (s *Session) ReadFile(ctx context.Context, name string, dst io.Writer) (int64, error) {
 	if !s.mu.TryLock() {
-		return 0, sandbox.ErrBusy
+		return 0, sandbox.ErrSessionBusy
 	}
 	defer s.mu.Unlock()
 	return s.workspace.ReadFile(ctx, name, dst)

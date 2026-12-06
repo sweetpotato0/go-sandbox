@@ -76,7 +76,7 @@ func (m *Manager) Create(ctx context.Context) (*Session, error) {
 		return nil, err
 	}
 	if len(m.sessions) >= m.opts.MaxSessions {
-		return nil, ErrBusy
+		return nil, ErrSessionCapacity
 	}
 	id := rand.Text()
 	path := filepath.Join(m.storage.path, id)
@@ -160,7 +160,7 @@ func (s *Session) begin(ctx context.Context) (context.Context, func(), error) {
 		return nil, nil, err
 	}
 	if s.active != nil {
-		return nil, nil, ErrBusy
+		return nil, nil, ErrSessionBusy
 	}
 	s.active = make(chan struct{})
 	op, cancel := context.WithCancelCause(ctx)

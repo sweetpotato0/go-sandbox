@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"time"
 
 	"example.com/go-sandbox"
 )
@@ -94,11 +95,11 @@ func checkPackageFile(name string) error {
 }
 
 // 安装输出和脚本输出各自使用一次 Runner 的输出预算。安装日志仅在安装失败时返回。
-func installProject(ctx context.Context, session *sandbox.Session) error {
+func installProject(ctx context.Context, session *sandbox.Session) (time.Duration, error) {
 	var diag bytes.Buffer
 	installed, err := session.Run(ctx, "install-project", nil, sandbox.Streams{Stderr: &diag})
 	if err != nil {
-		return fmt.Errorf("运行项目依赖安装：%w", err)
+		return installed.QueueDuration, fmt.Errorf("运行项目依赖安装：%w", err)
 	}
 	if installed.ExitCode != 0 {
 		detail := fmt.Sprintf("项目依赖安装失败（pip 退出码 %d）", installed.ExitCode)
@@ -108,7 +109,7 @@ func installProject(ctx context.Context, session *sandbox.Session) error {
 		if installed.Truncated {
 			detail += "\n安装输出已截断"
 		}
-		return errors.New(detail)
+		return installed.QueueDuration, errors.New(detail)
 	}
-	return nil
+	return installed.QueueDuration, nil
 }

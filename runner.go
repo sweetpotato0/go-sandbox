@@ -16,7 +16,10 @@ import (
 
 var (
 	ErrArgsNotAllowed   = errors.New("profile does not accept additional arguments")
-	ErrBusy             = errors.New("sandbox queue is full")
+	ErrBusy             = errors.New("sandbox is busy")
+	ErrQueueFull        = fmt.Errorf("%w: command queue is full", ErrBusy)
+	ErrSessionCapacity  = fmt.Errorf("%w: session capacity exhausted", ErrBusy)
+	ErrSessionBusy      = fmt.Errorf("%w: another session operation is active", ErrBusy)
 	ErrClosed           = errors.New("sandbox runner is closed")
 	ErrUnsupportedLimit = errors.New("sandbox resource limit is unsupported")
 )
@@ -54,8 +57,9 @@ type Request struct {
 }
 type Streams struct{ Stdout, Stderr io.Writer }
 type Result struct {
-	ExitCode  int
-	Truncated bool
+	ExitCode      int
+	Truncated     bool
+	QueueDuration time.Duration // 命令实际在执行队列中的等待时间；立即准入或拒绝时为零。
 }
 
 type invocation struct {
@@ -163,7 +167,7 @@ func (r *Runner) Run(ctx context.Context, req Request, streams Streams) (result 
 	if !filepath.IsAbs(req.Workspace) {
 		return result, errors.New("workspace must be an absolute path")
 	}
-	if err = r.acquire(ctx); err != nil {
+	if result.QueueDuration, err = r.acquire(ctx); err != nil {
 		return result, err
 	}
 	defer r.release()
@@ -209,27 +213,28 @@ func (r *Runner) Run(ctx context.Context, req Request, streams Streams) (result 
 	return result, err
 }
 
-func (r *Runner) acquire(ctx context.Context) error {
+func (r *Runner) acquire(ctx context.Context) (time.Duration, error) {
 	r.mu.Lock()
 	if r.root.Err() != nil {
 		r.mu.Unlock()
-		return ErrClosed
+		return 0, ErrClosed
 	}
 	if err := ctx.Err(); err != nil {
 		r.mu.Unlock()
-		return err
+		return 0, err
 	}
 	if r.active < r.config.MaxConcurrent {
 		r.active++
 		r.done.Add(1)
 		r.mu.Unlock()
-		return nil
+		return 0, nil
 	}
 	if len(r.queue) >= r.config.MaxQueued {
 		r.mu.Unlock()
-		return ErrBusy
+		return 0, ErrQueueFull
 	}
 	w := &waiter{ready: make(chan struct{})}
+	start := time.Now()
 	r.queue = append(r.queue, w)
 	r.mu.Unlock()
 	select {
@@ -239,15 +244,16 @@ func (r *Runner) acquire(ctx context.Context) error {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	elapsed := time.Since(start)
 	if w.admitted {
-		return nil
+		return elapsed, nil
 	}
 	i := slices.Index(r.queue, w)
 	r.queue = slices.Delete(r.queue, i, i+1)
 	if err := ctx.Err(); err != nil {
-		return err
+		return elapsed, err
 	}
-	return ErrClosed
+	return elapsed, ErrClosed
 }
 
 func (r *Runner) release() {
