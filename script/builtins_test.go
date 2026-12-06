@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"example.com/go-sandbox"
 )
 
 func TestBuiltinWheelHashes(t *testing.T) {
@@ -56,5 +58,43 @@ func TestBuiltinTempDirectoryRequired(t *testing.T) {
 	if b, err := preparePythonBuiltins(); err == nil {
 		_ = b.close()
 		t.Fatal("临时目录无效时应报告错误")
+	}
+}
+
+func TestInvalidLimitsReleasePreparedFiles(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	for _, cfg := range []Config{{MaxSourceBytes: -1}, {BaseDir: "relative", Python: PythonConfig{Program: "/bin/sh", Builtins: true}}} {
+		if e, err := New(cfg); err == nil {
+			e.Close()
+			t.Fatal("accepted invalid configuration")
+		}
+		files, err := os.ReadDir(tmp)
+		if err != nil || len(files) != 0 {
+			t.Fatal("left files behind", files, err)
+		}
+	}
+	p := map[string]sandbox.Profile{}
+	t.Setenv("TMPDIR", filepath.Join(tmp, "absent"))
+	if b, normal, project := pythonProfiles(PythonConfig{Program: "/bin/sh", Builtins: true}, p); b != nil || normal == nil || project == nil || len(p) != 0 {
+		t.Fatal(b, normal, project, p)
+	}
+}
+
+func TestBuiltinCleanupRetry(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "parent")
+	if err := os.WriteFile(file, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	b := &pythonBuiltins{dir: filepath.Join(file, "bundle")}
+	if err := b.close(); err == nil || b.removed {
+		t.Fatal("lost retryable cleanup", err)
+	}
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.close(); err != nil || !b.removed {
+		t.Fatal(err)
 	}
 }

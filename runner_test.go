@@ -179,3 +179,78 @@ func TestSharedWriterAndProfileSnapshot(t *testing.T) {
 		t.Fatal(err, b.String())
 	}
 }
+
+func TestRunnerShutdownWhileWaiting(t *testing.T) {
+	started := make(chan struct{})
+	r := testRunner(t, testConfig(), func(ctx context.Context, _ invocation, _, _ io.Writer) (int, error) {
+		close(started)
+		<-ctx.Done()
+		return -1, ctx.Err()
+	})
+	req := Request{Workspace: t.TempDir(), Profile: "task"}
+	done := make(chan error, 2)
+	go func() { _, err := r.Run(t.Context(), req, Streams{}); done <- err }()
+	<-started
+	go func() { _, err := r.Run(t.Context(), req, Streams{}); done <- err }()
+	wait := time.NewTimer(3 * time.Second)
+	defer wait.Stop()
+	for {
+		r.mu.Lock()
+		queued := len(r.queue) > 0
+		r.mu.Unlock()
+		if queued {
+			break
+		}
+		select {
+		case <-wait.C:
+			t.Fatal("任务未进入等待队列")
+		case <-time.After(time.Millisecond):
+		}
+	}
+	r.Close()
+	for range 2 {
+		if err := <-done; !errors.Is(err, ErrClosed) {
+			t.Fatal(err)
+		}
+	}
+}
+
+type setupContext struct {
+	context.Context
+	start   chan struct{}
+	proceed chan struct{}
+	once    sync.Once
+}
+
+func (c *setupContext) Done() <-chan struct{} {
+	c.once.Do(func() { close(c.start); <-c.proceed })
+	return c.Context.Done()
+}
+
+func TestRunnerShutdownDuringAdmissionSetup(t *testing.T) {
+	r := testRunner(t, testConfig(), func(context.Context, invocation, io.Writer, io.Writer) (int, error) {
+		return -1, errors.New("后端不应启动")
+	})
+	ctx := &setupContext{Context: t.Context(), start: make(chan struct{}), proceed: make(chan struct{})}
+	req := Request{Workspace: t.TempDir(), Profile: "task"}
+	result := make(chan error, 1)
+	go func() { _, err := r.Run(ctx, req, Streams{}); result <- err }()
+	<-ctx.start
+	go r.Close()
+	<-r.root.Done()
+	close(ctx.proceed)
+	if err := <-result; !errors.Is(err, ErrClosed) {
+		t.Fatal(err)
+	}
+}
+
+func TestRunnerDeadlineDuringWorkspaceSetup(t *testing.T) {
+	cfg := testConfig()
+	cfg.MaxDuration = time.Nanosecond
+	r := testRunner(t, cfg, func(context.Context, invocation, io.Writer, io.Writer) (int, error) {
+		return -1, errors.New("后端不应启动")
+	})
+	if _, err := r.Run(t.Context(), Request{Workspace: t.TempDir(), Profile: "task"}, Streams{}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatal(err)
+	}
+}

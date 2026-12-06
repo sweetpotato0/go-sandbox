@@ -406,3 +406,63 @@ func TestStorageAlreadyRemovedOnClose(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestStorageMarkersRejectClosedDescriptors(t *testing.T) {
+	dir, err := openStorageDir(t.TempDir(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := setStorageMarker(dir, "instance"); err != nil {
+		t.Fatal(err)
+	}
+	if err := setStorageMarker(dir, "instance"); !errors.Is(err, os.ErrExist) {
+		t.Fatal("existing owner marker overwritten", err)
+	}
+	if err := dir.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := setStorageMarker(dir, "instance"); !errors.Is(err, os.ErrClosed) {
+		t.Fatal(err)
+	}
+	if ok, err := validStorageMarker(dir, "instance"); ok || !errors.Is(err, os.ErrClosed) {
+		t.Fatal(ok, err)
+	}
+	if err := removeStorageInstance(dir); !errors.Is(err, os.ErrClosed) {
+		t.Fatal(err)
+	}
+}
+
+func TestRecoveryWithInvalidPathComponent(t *testing.T) {
+	base := t.TempDir()
+	file := filepath.Join(base, "file")
+	if err := os.WriteFile(file, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	child := filepath.Join(file, "child")
+	if err := recoverStorage(child); err == nil {
+		t.Fatal("non-directory accepted")
+	}
+	if err := recoverStorage(file); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureStorageNamespace(base, child); err == nil {
+		t.Fatal("namespace below file accepted")
+	}
+	if err := unlockTree(testCleanupRoot(t, base), "file/child"); err == nil {
+		t.Fatal("invalid cleanup path accepted")
+	}
+}
+
+func testCleanupRoot(t *testing.T, path string) *os.Root {
+	t.Helper()
+	root, err := os.OpenRoot(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := root.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	return root
+}

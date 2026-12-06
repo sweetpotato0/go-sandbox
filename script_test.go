@@ -77,3 +77,17 @@ func TestRunScriptFailureAndLimits(t *testing.T) {
 		t.Fatal("failed script retained a session")
 	}
 }
+
+func TestWriteScriptPreservesPreviousSourceOnLimit(t *testing.T) {
+	session := fileSession(t, 4)
+	if err := session.WriteScript(t.Context(), "prev"); err != nil {
+		t.Fatal(err)
+	}
+	if err := session.WriteScript(t.Context(), "oversize"); !errors.Is(err, ErrFileTooLarge) {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if _, err := session.ReadFile(t.Context(), ScriptFile, &out); err != nil || out.String() != "prev" {
+		t.Fatal(err, &out)
+	}
+}

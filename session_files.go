@@ -52,13 +52,18 @@ func (s *Session) writeFile(ctx context.Context, name string, src io.Reader, lim
 	if err := errors.Join(copyErr, f.Close()); err != nil {
 		return 0, err
 	}
-	if err := context.Cause(ctx); err != nil {
-		return 0, err
-	}
-	if err := root.Rename(tmp, name); err != nil {
+	if err := commitUpload(ctx, root, tmp, name); err != nil {
 		return 0, err
 	}
 	return n, nil
+}
+
+// 临时文件已关闭。提交前最后一次检查取消状态。
+func commitUpload(ctx context.Context, root *os.Root, tmp, name string) error {
+	if err := context.Cause(ctx); err != nil {
+		return err
+	}
+	return root.Rename(tmp, name)
 }
 
 // ReadFile 将工作区中的普通文件复制到 dst，返回写入的字节数。
@@ -86,6 +91,11 @@ func (s *Session) ReadFile(ctx context.Context, name string, dst io.Writer) (int
 		return 0, err
 	}
 	defer f.Close()
+	return copySessionFile(ctx, dst, f, before, s.maxFileBytes)
+}
+
+// 校验打开后的文件身份，避免读取检查后发生替换的文件。
+func copySessionFile(ctx context.Context, dst io.Writer, f *os.File, before fs.FileInfo, limit int64) (int64, error) {
 	opened, err := f.Stat()
 	if err != nil {
 		return 0, err
@@ -93,10 +103,10 @@ func (s *Session) ReadFile(ctx context.Context, name string, dst io.Writer) (int
 	if !os.SameFile(before, opened) || !singleRegularFile(opened) {
 		return 0, ErrInvalidPath
 	}
-	if opened.Size() > s.maxFileBytes {
+	if opened.Size() > limit {
 		return 0, ErrFileTooLarge
 	}
-	return transferFile(ctx, dst, f, s.maxFileBytes)
+	return transferFile(ctx, dst, f, limit)
 }
 
 // Every filesystem operation stays rooted even if a command left links behind.
