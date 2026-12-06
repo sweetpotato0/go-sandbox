@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 	"time"
@@ -13,20 +14,24 @@ import (
 )
 
 func main() {
-	if err := run(context.Background()); err != nil {
+	if err := copyWorkflow(context.Background(), copyConfig(), strings.NewReader("hello from the embedded sandbox\n"), os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }
 
-func run(ctx context.Context) (err error) {
-	runner, err := sandbox.New(sandbox.Config{
+func copyConfig() sandbox.Config {
+	return sandbox.Config{
 		Profiles: map[string]sandbox.Profile{
 			"prepare": {Program: "/bin/cp", Args: []string{"input.txt", "output.txt"}},
 			"verify":  {Program: "/bin/cat", Args: []string{"output.txt"}},
 		},
 		MaxConcurrent: 1, MaxQueued: 4, MaxDuration: 5 * time.Second,
-	})
+	}
+}
+
+func copyWorkflow(ctx context.Context, cfg sandbox.Config, input io.Reader, output io.Writer) (err error) {
+	runner, err := sandbox.New(cfg)
 	if err != nil {
 		return err
 	}
@@ -41,7 +46,7 @@ func run(ctx context.Context) (err error) {
 		return err
 	}
 	defer func() { err = errors.Join(err, session.Close()) }()
-	if _, err = session.WriteFile(ctx, "input.txt", strings.NewReader("hello from the embedded sandbox\n")); err != nil {
+	if _, err = session.WriteFile(ctx, "input.txt", input); err != nil {
 		return err
 	}
 	for _, profile := range []string{"prepare", "verify"} {
@@ -53,6 +58,6 @@ func run(ctx context.Context) (err error) {
 			return fmt.Errorf("%s exited with code %d", profile, result.ExitCode)
 		}
 	}
-	_, err = session.ReadFile(ctx, "output.txt", os.Stdout)
+	_, err = session.ReadFile(ctx, "output.txt", output)
 	return err
 }
