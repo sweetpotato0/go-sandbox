@@ -3,9 +3,15 @@ package sandbox
 import (
 	"bytes"
 	"context"
+	"encoding/pem"
 	"errors"
+	"io"
+	"log"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -134,6 +140,206 @@ func TestSeatbeltSetupFailure(t *testing.T) {
 		r.Close()
 		if err == nil || got.ExitCode != -1 {
 			t.Fatalf("profile=%+v result=%+v error=%v", p, got, err)
+		}
+	}
+}
+
+func TestSeatbeltNetworkProfile(t *testing.T) {
+	fixture := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, "fixture") })
+	plain := httptest.NewServer(fixture)
+	defer plain.Close()
+	tls := httptest.NewUnstartedServer(fixture)
+	tls.Config.ErrorLog = log.New(io.Discard, "", 0)
+	tls.StartTLS()
+	defer tls.Close()
+	private := httptest.NewServer(fixture)
+	defer private.Close()
+	work := t.TempDir()
+	if err := os.WriteFile(filepath.Join(work, "ca.pem"), pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: tls.Certificate().Raw}), 0600); err != nil {
+		t.Fatal(err)
+	}
+	network := Profile{Program: "/usr/bin/curl", AllowArgs: true, Args: []string{"--disable", "--fail", "--silent", "--show-error", "--max-time", "4"}}
+	offline := network
+	network.Network.Allow = []string{plain.Listener.Addr().String(), tls.Listener.Addr().String()}
+	r, err := New(Config{Profiles: map[string]Profile{"online": network, "offline": offline}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	for _, tc := range []struct {
+		name, profile string
+		args          []string
+		allowed       bool
+	}{
+		{"http", "online", []string{plain.URL}, true},
+		{"https-valid", "online", []string{"--cacert", "ca.pem", tls.URL}, true},
+		{"https-untrusted", "online", []string{tls.URL}, false},
+		{"other-port", "online", []string{private.URL}, false},
+		{"direct", "online", []string{"--noproxy", "*", plain.URL}, false},
+		{"offline", "offline", []string{plain.URL}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out, diag bytes.Buffer
+			res, err := r.Run(t.Context(), Request{Workspace: work, Profile: tc.profile, Args: tc.args}, Streams{&out, &diag})
+			if err != nil || (res.ExitCode == 0) != tc.allowed || tc.allowed && out.String() != "fixture" {
+				t.Fatalf("exit=%d, err=%v, stdout=%q, stderr=%q", res.ExitCode, err, out.String(), diag.String())
+			}
+		})
+	}
+}
+
+func TestSeatbeltProxySetupFailure(t *testing.T) {
+	proxy := newEgressProxy(t.Context(), []string{"example.com:443"})
+	proxy.close()
+	job := invocation{Workspace: t.TempDir(), Scratch: t.TempDir(), Profile: Profile{Program: "/usr/bin/true"}, Proxy: proxy}
+	got, err := runSeatbelt(t.Context(), job, io.Discard, io.Discard)
+	if got != -1 || !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("exit=%d err=%v", got, err)
+	}
+}
+
+func TestSeatbeltProxyEnvironment(t *testing.T) {
+	p := Profile{Program: "/bin/sh", Network: NetworkPolicy{Allow: []string{"example.com:443"}}}
+	p.Args = []string{"-c", `
+		set -eu
+		test -n "$http_proxy"
+		for url in "$HTTP_PROXY" "$https_proxy" "$HTTPS_PROXY" "$ALL_PROXY" "$all_proxy"; do
+			test "$url" = "$http_proxy"
+		done
+		test -z "$NO_PROXY$no_proxy"
+		test -r "$CURL_CA_BUNDLE"
+		test -r "$SSL_CERT_FILE"
+	`}
+	r, err := New(Config{Profiles: map[string]Profile{"env": p}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	result, err := r.Run(t.Context(), Request{Workspace: t.TempDir(), Profile: "env"}, Streams{})
+	if result.ExitCode != 0 || err != nil {
+		t.Fatalf("exit=%d err=%v", result.ExitCode, err)
+	}
+}
+
+func TestSeatbeltNetworkProcessLifetime(t *testing.T) {
+	// The shell needs a child to run the external printf and then continue.
+	// The offline control establishes that the same argv normally creates it.
+	p := Profile{Program: "/bin/sh", Args: []string{"-c", "/usr/bin/printf child; exit 0"}}
+	online := p
+	online.Network.Allow = []string{"example.com:443"}
+	replace := online
+	replace.Args = []string{"-c", "exec /usr/bin/printf replacement"}
+	r, err := New(Config{Profiles: map[string]Profile{"offline": p, "online": online, "replace": replace}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	for _, tc := range []struct {
+		profile, output string
+		succeeds        bool
+	}{{"offline", "child", true}, {"online", "", false}, {"replace", "replacement", true}} {
+		var out, diag bytes.Buffer
+		res, err := r.Run(t.Context(), Request{Workspace: t.TempDir(), Profile: tc.profile}, Streams{&out, &diag})
+		if err != nil || (res.ExitCode == 0) != tc.succeeds || out.String() != tc.output {
+			t.Errorf("%s: exit=%d stdout=%q stderr=%q err=%v", tc.profile, res.ExitCode, out.String(), diag.String(), err)
+		}
+	}
+}
+
+func TestSeatbeltCancelNetworkCommand(t *testing.T) {
+	contacted := make(chan struct{})
+	aborted := make(chan struct{})
+	giveUp := make(chan struct{})
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(contacted)
+		select {
+		case <-r.Context().Done():
+			close(aborted)
+		case <-giveUp:
+		}
+	}))
+	defer upstream.Close()
+	defer close(giveUp)
+	p := Profile{Program: "/usr/bin/curl", Args: []string{"--disable", "--fail", "--max-time", "5", upstream.URL}, Network: NetworkPolicy{Allow: []string{upstream.Listener.Addr().String()}}}
+	r, err := New(Config{Profiles: map[string]Profile{"fetch": p}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	result := make(chan error, 1)
+	work := t.TempDir()
+	go func() { _, err := r.Run(ctx, Request{Workspace: work, Profile: "fetch"}, Streams{}); result <- err }()
+	select {
+	case <-contacted:
+	case err := <-result:
+		t.Fatalf("curl returned before contacting upstream: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("curl did not contact upstream")
+	}
+	cancel()
+	select {
+	case err := <-result:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("connected command did not stop")
+	}
+	select {
+	case <-aborted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("upstream request was not canceled")
+	}
+}
+
+func TestSeatbeltNetworkPosixSpawn(t *testing.T) {
+	clang, err := exec.LookPath("clang")
+	if err != nil {
+		t.Skip("requires clang to compile the native posix_spawn fixture")
+	}
+	build := t.TempDir()
+	source := filepath.Join(build, "spawn.c")
+	program := filepath.Join(build, "spawn")
+	const fixture = `
+#include <errno.h>
+#include <spawn.h>
+#include <sys/wait.h>
+#include <unistd.h>
+extern char **environ;
+int main(void) {
+	char *const args[] = {"/usr/bin/true", NULL};
+	pid_t child;
+	int rc = posix_spawn(&child, args[0], NULL, NULL, args, environ);
+	if (rc == EPERM || rc == EACCES) return 77;
+	if (rc != 0) return 1;
+	int status;
+	return waitpid(child, &status, 0) == child && WIFEXITED(status) ? WEXITSTATUS(status) : 2;
+}
+`
+	if err := os.WriteFile(source, []byte(fixture), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if output, err := exec.Command(clang, source, "-o", program).CombinedOutput(); err != nil {
+		t.Fatalf("compile posix_spawn fixture: %s: %v", output, err)
+	}
+	offline := Profile{Program: program}
+	online := offline
+	online.Network.Allow = []string{"example.com:443"}
+	r, err := New(Config{Profiles: map[string]Profile{"offline": offline, "online": online}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	for _, tc := range []struct {
+		profile string
+		exit    int
+	}{{"offline", 0}, {"online", 77}} {
+		var diag bytes.Buffer
+		res, err := r.Run(t.Context(), Request{Workspace: t.TempDir(), Profile: tc.profile}, Streams{Stderr: &diag})
+		if err != nil || res.ExitCode != tc.exit {
+			t.Errorf("%s: exit=%d want=%d err=%v stderr=%q", tc.profile, res.ExitCode, tc.exit, err, diag.String())
 		}
 	}
 }

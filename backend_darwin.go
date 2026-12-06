@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -27,10 +28,10 @@ func platformBackend(limits Limits) (backend, error) {
 
 // The root directory itself is opened by dyld at process startup. Its contents
 // have separate paths and remain subject to the file rules below. Mach services
-// and socket operations receive no grants.
+// and socket operations receive no grants in the offline profile.
 const seatbeltBase = `(version 1)
 (deny default)
-(allow process-exec process-fork)
+(allow process-exec)
 (allow signal (target same-sandbox))
 (allow sysctl-read)
 (allow file-read-data (literal "/"))
@@ -47,7 +48,7 @@ const seatbeltBase = `(version 1)
 (deny file-clone (vnode-type DIRECTORY))
 `
 
-func seatbeltArgs(job invocation) ([]string, error) {
+func seatbeltArgs(job invocation, proxyPort int) ([]string, error) {
 	scratch, err := filepath.EvalSymlinks(job.Scratch)
 	if err != nil {
 		return nil, err
@@ -66,6 +67,15 @@ func seatbeltArgs(job invocation) ([]string, error) {
 	args := []string{"-D", "WORK=" + job.Workspace, "-D", "SCRATCH=" + scratch, "-D", "PROGRAM=" + program}
 	var policy strings.Builder
 	policy.WriteString(seatbeltBase)
+	if proxyPort == 0 {
+		policy.WriteString("(allow process-fork)\n")
+	} else {
+		// Keep the proxy grant with the one PID the runner waits for. The
+		// default-deny policy prevents subprocesses from inheriting that port.
+		// Seatbelt spells the IPv4 loopback endpoint "localhost" with a tcp4 filter.
+		fmt.Fprintf(&policy, "(allow network-outbound (remote tcp4 \"localhost:%d\"))\n", proxyPort)
+		policy.WriteString("(allow file-read* (literal \"/private/etc/ssl/cert.pem\") (literal \"/private/etc/ssl/openssl.cnf\"))\n")
+	}
 	for i, path := range job.Profile.ReadOnly {
 		canonical, err := filepath.EvalSymlinks(path)
 		if err != nil {
@@ -98,7 +108,20 @@ func intersects(a, b string) bool {
 }
 
 func runSeatbelt(ctx context.Context, job invocation, stdout, stderr io.Writer) (int, error) {
-	args, err := seatbeltArgs(job)
+	var port int
+	var proxyURL string
+	if job.Proxy != nil {
+		l, err := (&net.ListenConfig{}).Listen(ctx, "tcp4", "127.0.0.1:0")
+		if err != nil {
+			return -1, fmt.Errorf("open sandbox proxy listener: %w", err)
+		}
+		port = l.Addr().(*net.TCPAddr).Port
+		proxyURL = job.Proxy.URL(l.Addr().String())
+		if err := job.Proxy.serve(l); err != nil {
+			return -1, fmt.Errorf("serve sandbox proxy: %w", err)
+		}
+	}
+	args, err := seatbeltArgs(job, port)
 	if err != nil {
 		return -1, err
 	}
@@ -111,6 +134,12 @@ func runSeatbelt(ctx context.Context, job invocation, stdout, stderr io.Writer) 
 	cmd := exec.CommandContext(ctx, seatbelt, args...)
 	cmd.Dir = job.Workspace
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + job.Scratch, "TMPDIR=" + job.Scratch, "LC_ALL=C"}
+	if proxyURL != "" {
+		for _, key := range []string{"HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"} {
+			cmd.Env = append(cmd.Env, key+"="+proxyURL)
+		}
+		cmd.Env = append(cmd.Env, "NO_PROXY=", "no_proxy=", "CURL_CA_BUNDLE=/private/etc/ssl/cert.pem", "SSL_CERT_FILE=/private/etc/ssl/cert.pem")
+	}
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 	cmd.ExtraFiles = []*os.File{marker}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -121,7 +150,10 @@ func runSeatbelt(ctx context.Context, job invocation, stdout, stderr io.Writer) 
 		}
 		return err
 	}
-	cmd.Cancel = killGroup
+	if job.Proxy == nil {
+		cmd.Cancel = killGroup
+	}
+	// For a connected command, CommandContext kills the one tracked PID.
 	// A background process can still hold an output pipe after the foreground
 	// program exits. Bound pipe drain before cleaning up the process group.
 	cmd.WaitDelay = 250 * time.Millisecond
@@ -133,7 +165,9 @@ func runSeatbelt(ctx context.Context, job invocation, stdout, stderr io.Writer) 
 	var token [1]byte
 	_, readyErr := io.ReadFull(ready, token[:])
 	err = cmd.Wait()
-	_ = killGroup()
+	if job.Proxy == nil {
+		_ = killGroup()
+	}
 	if cause := context.Cause(ctx); cause != nil {
 		return -1, cause
 	}
