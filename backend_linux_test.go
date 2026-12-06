@@ -26,7 +26,7 @@ func TestLinuxIsolationConfiguration(t *testing.T) {
 		t.Fatal(err)
 	}
 	in.Profile.ReadOnly = []string{grant}
-	cfg, err := jailConfig(in, Limits{MemoryBytes: 16777216, CPUPercent: 25, PIDs: 12}, "/control")
+	cfg, err := localLinuxHost().jailConfig(in, Limits{MemoryBytes: 16777216, CPUPercent: 25, PIDs: 12}, "/control")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -41,7 +41,7 @@ func TestLinuxIsolationConfiguration(t *testing.T) {
 		}
 	}
 	in.Profile.ReadOnly = []string{"/workspace/nested"}
-	if _, err := jailConfig(in, Limits{}, ""); err == nil {
+	if _, err := localLinuxHost().jailConfig(in, Limits{}, ""); err == nil {
 		t.Fatal("expected reserved mount path to be rejected")
 	}
 }
@@ -62,7 +62,7 @@ func TestLinuxDistinguishesTaskExitFromIsolationFailure(t *testing.T) {
 			if err := os.WriteFile(tool, []byte("#!/bin/sh\n"+tc.supervisor+"\n"), 0700); err != nil {
 				t.Fatal(err)
 			}
-			code, err := runJail(t.Context(), tool, Profile{Program: "/bin/true"}, "", io.Discard, io.Discard, nil)
+			code, err := localLinuxHost().runJail(t.Context(), tool, Profile{Program: "/bin/true"}, "", io.Discard, io.Discard, nil)
 			if tc.wantRun && (err != nil || code != 255) || !tc.wantRun && (err == nil || code != -1) {
 				t.Fatalf("code=%d error=%v", code, err)
 			}
@@ -197,7 +197,7 @@ func TestLinuxNsJailNetwork(t *testing.T) {
 
 func TestLinuxUnavailableCgroup(t *testing.T) {
 	t.Setenv("SANDBOX_CGROUP_ROOT", t.TempDir())
-	if _, err := delegatedCgroup(Limits{PIDs: 8}); err == nil {
+	if _, err := localLinuxHost().delegatedCgroup(Limits{PIDs: 8}); err == nil {
 		t.Fatal("expected quota error on a regular filesystem")
 	}
 }
@@ -256,7 +256,7 @@ func TestLinuxMountVisibility(t *testing.T) {
 	if got := writableMounts(info); !slices.Equal(got, []string{"/mnt/with space"}) {
 		t.Errorf("writable mount paths %q", got)
 	}
-	if _, err := delegatedCgroup(Limits{CPUPercent: math.MaxUint32/10000 + 1}); err == nil || !strings.Contains(err.Error(), "range") {
+	if _, err := localLinuxHost().delegatedCgroup(Limits{CPUPercent: math.MaxUint32/10000 + 1}); err == nil || !strings.Contains(err.Error(), "range") {
 		t.Fatalf("CPU quota overflow: %v", err)
 	}
 }

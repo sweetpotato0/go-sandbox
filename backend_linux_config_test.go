@@ -63,7 +63,7 @@ func TestLinuxQuotaDiscoveryUsesCurrentSubtree(t *testing.T) {
 	if err != nil {
 		t.Skipf("subtree inaccessible: %v", err)
 	}
-	root, err := delegatedCgroup(Limits{PIDs: 8})
+	root, err := localLinuxHost().delegatedCgroup(Limits{PIDs: 8})
 	if !slices.Contains(strings.Fields(string(data)), "pids") {
 		if err == nil || !strings.Contains(err.Error(), "enable pids") {
 			t.Fatalf("missing controller accepted: %s %v", root, err)
@@ -101,7 +101,7 @@ func TestLinuxReadOnlyMountValidation(t *testing.T) {
 				}
 			}
 			in.Profile.ReadOnly = []string{tc.path}
-			if _, err := jailConfig(in, Limits{}, ""); err == nil || !strings.Contains(err.Error(), tc.want) {
+			if _, err := localLinuxHost().jailConfig(in, Limits{}, ""); err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("%s: %v", tc.path, err)
 			}
 		})
@@ -121,7 +121,7 @@ func TestLinuxNetworkLauncherOutsideWritableGrants(t *testing.T) {
 		if err := os.Symlink(actual, alias); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := jailConfig(in, Limits{}, ""); err == nil || !strings.Contains(err.Error(), "outside") {
+		if _, err := localLinuxHost().jailConfig(in, Limits{}, ""); err == nil || !strings.Contains(err.Error(), "outside") {
 			t.Errorf("accepted launcher from writable directory: %v", err)
 		}
 		if err := os.Remove(alias); err != nil {
@@ -161,13 +161,13 @@ func TestLinuxSetupFailureNeverReturnsProgramExit(t *testing.T) {
 			proxy = newEgressProxy(t.Context(), []string{"example.com:80"})
 			defer proxy.close()
 		}
-		code, err := runJail(t.Context(), filepath.Join(t.TempDir(), "missing-nsjail"), Profile{Program: "/bin/true"}, "", io.Discard, io.Discard, proxy)
+		code, err := localLinuxHost().runJail(t.Context(), filepath.Join(t.TempDir(), "missing-nsjail"), Profile{Program: "/bin/true"}, "", io.Discard, io.Discard, proxy)
 		if code != -1 || !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("missing supervisor: %d %v", code, err)
 		}
 	}
 	t.Setenv("TMPDIR", filepath.Join(t.TempDir(), "gone"))
-	code, err := runJail(t.Context(), "/bin/true", Profile{Program: "/bin/true"}, "", io.Discard, io.Discard, nil)
+	code, err := localLinuxHost().runJail(t.Context(), "/bin/true", Profile{Program: "/bin/true"}, "", io.Discard, io.Discard, nil)
 	if code != -1 || !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("unavailable policy storage: %d %v", code, err)
 	}
@@ -182,7 +182,7 @@ func TestLinuxFailedProxyHandoffClosesListener(t *testing.T) {
 		{"launcher disconnected", func(l net.Listener, peer *os.File) error { return peer.Close() }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			host, peer, err := newProxyLink()
+			host, peer, err := localProxySockets().newProxyLink()
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -206,7 +206,7 @@ func TestLinuxFailedProxyHandoffClosesListener(t *testing.T) {
 			}
 			f.Close()
 			var handed net.Listener
-			err = serveJailedProxy(host, func(l net.Listener) error { handed = l; return tc.before(l, peer) }, func(addr string) string { return "http://user:pass@" + addr })
+			err = localProxySockets().serveJailedProxy(host, func(l net.Listener) error { handed = l; return tc.before(l, peer) }, func(addr string) string { return "http://user:pass@" + addr })
 			if err == nil || handed == nil {
 				t.Fatalf("handoff: %v", err)
 			}
@@ -225,7 +225,7 @@ func TestLinuxFailedProxyHandoffClosesListener(t *testing.T) {
 }
 
 func TestLinuxHandoffCanBeCanceledBeforeListener(t *testing.T) {
-	host, child, err := newProxyLink()
+	host, child, err := localProxySockets().newProxyLink()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -234,7 +234,7 @@ func TestLinuxHandoffCanBeCanceledBeforeListener(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() {
-		done <- serveJailedProxy(host, func(net.Listener) error { return errors.New("not started") }, func(string) string { return "" })
+		done <- localProxySockets().serveJailedProxy(host, func(net.Listener) error { return errors.New("not started") }, func(string) string { return "" })
 	}()
 	stop := context.AfterFunc(ctx, func() { host.Close() })
 	defer stop()
@@ -246,5 +246,54 @@ func TestLinuxHandoffCanBeCanceledBeforeListener(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("handshake blocked after cancellation")
+	}
+}
+
+func TestJailedProxyDescriptorFailures(t *testing.T) {
+	h := localProxySockets()
+	h.pair = func(int, int, int) ([2]int, error) { return [2]int{}, syscall.EMFILE }
+	if _, err := h.runWithProxy(t.Context(), nil, nil); !errors.Is(err, syscall.EMFILE) {
+		t.Fatal(err)
+	}
+	h = localProxySockets()
+	h.conn = func(*os.File) (net.Conn, error) { return nil, syscall.EBADF }
+	if _, _, err := h.newProxyLink(); !errors.Is(err, syscall.EBADF) {
+		t.Fatal(err)
+	}
+	url := func(s string) string { return s }
+	if err := h.acceptListener(nil, nil, url, []byte{'L'}, make([]byte, syscall.CmsgSpace(4)), 0); err == nil {
+		t.Fatal("invalid control header accepted")
+	}
+	if err := h.acceptListener(nil, nil, url, []byte{'L'}, syscall.UnixCredentials(&syscall.Ucred{}), 0); err == nil {
+		t.Fatal("unexpected credential message treated as listener")
+	}
+	lc := net.ListenConfig{}
+	lc.SetMultipathTCP(false)
+	for _, host := range []string{"0.0.0.0:0", "127.0.0.1:0"} {
+		l, err := lc.Listen(t.Context(), "tcp4", host)
+		if err != nil {
+			t.Fatal(err)
+		}
+		file, err := l.(*net.TCPListener).File()
+		if err != nil {
+			t.Fatal(err)
+		}
+		fd, err := syscall.Dup(int(file.Fd()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		file.Close()
+		l.Close()
+		h.listener = func(*os.File) (net.Listener, error) { return nil, syscall.EMFILE }
+		err = h.acceptListener(nil, nil, url, []byte{'L'}, syscall.UnixRights(fd), 0)
+		if host == "0.0.0.0:0" && (err == nil || !strings.Contains(err.Error(), "loopback")) {
+			t.Fatal(err)
+		}
+		if host == "127.0.0.1:0" && !errors.Is(err, syscall.EMFILE) {
+			t.Fatal(err)
+		}
+		if _, err := syscall.Getsockname(fd); !errors.Is(err, syscall.EBADF) {
+			t.Fatal("handed off descriptor remained open", err)
+		}
 	}
 }

@@ -22,42 +22,62 @@ import (
 
 // nsjail creates the task as PID 1 of a fresh PID namespace. When that
 // process exits, Linux terminates the other processes in that namespace.
+// linuxHost 绑定本节点的文件系统及进程启动依赖。每个执行器保有自己的快照。
+type linuxHost struct {
+	arch    string
+	abs     func(string) (string, error)
+	resolve func(string) (string, error)
+	read    func(string) ([]byte, error)
+	stat    func(string) (os.FileInfo, error)
+	access  func(string, uint32) error
+	remove  func(string) error
+	temp    func(string, string) (*os.File, error)
+}
+
+func localLinuxHost() linuxHost {
+	return linuxHost{runtime.GOARCH, filepath.Abs, filepath.EvalSymlinks, os.ReadFile, os.Stat, syscall.Access, os.Remove, os.CreateTemp}
+}
+
 func platformBackend(l Limits) (backend, error) {
-	if runtime.GOARCH != "arm64" && runtime.GOARCH != "amd64" {
-		return nil, fmt.Errorf("the nsjail syscall policy does not support %s", runtime.GOARCH)
+	return localLinuxHost().backend(l)
+}
+
+func (h linuxHost) backend(l Limits) (backend, error) {
+	if h.arch != "arm64" && h.arch != "amd64" {
+		return nil, fmt.Errorf("the nsjail syscall policy does not support %s", h.arch)
 	}
 	jail, err := exec.LookPath("nsjail")
 	if err != nil {
 		return nil, fmt.Errorf("find nsjail: %w", err)
 	}
-	jail, err = filepath.Abs(jail)
+	jail, err = h.abs(jail)
 	if err != nil {
 		return nil, err
 	}
 	root := ""
 	if l != (Limits{}) {
-		root, err = delegatedCgroup(l)
+		root, err = h.delegatedCgroup(l)
 		if err != nil {
 			return nil, fmt.Errorf("%w: %w", ErrUnsupportedLimit, err)
 		}
 	}
 	return func(ctx context.Context, in invocation, stdout, stderr io.Writer) (int, error) {
-		cfg, err := jailConfig(in, l, root)
+		cfg, err := h.jailConfig(in, l, root)
 		if err != nil {
 			return -1, err
 		}
-		return runJail(ctx, jail, in.Profile, cfg, stdout, stderr, in.Proxy)
+		return h.runJail(ctx, jail, in.Profile, cfg, stdout, stderr, in.Proxy)
 	}, nil
 }
 
-func delegatedCgroup(l Limits) (string, error) {
+func (h linuxHost) delegatedCgroup(l Limits) (string, error) {
 	// nsjail converts milliseconds per second to microseconds in a uint32.
 	if int64(l.CPUPercent) > math.MaxUint32/10000 || int64(l.PIDs) > math.MaxUint32 {
 		return "", errors.New("requested CPU or PID quota exceeds nsjail's range")
 	}
 	root := os.Getenv("SANDBOX_CGROUP_ROOT")
 	if root == "" {
-		membership, err := os.ReadFile("/proc/self/cgroup")
+		membership, err := h.read("/proc/self/cgroup")
 		if err != nil {
 			return "", err
 		}
@@ -90,7 +110,7 @@ func delegatedCgroup(l Limits) (string, error) {
 			return "", fmt.Errorf("enable %s in the delegated cgroup %s", name, root)
 		}
 	}
-	if err := syscall.Access(root, 2); err != nil {
+	if err := h.access(root, 2); err != nil {
 		return "", fmt.Errorf("write delegated cgroup %s: %w", root, err)
 	}
 	return root, nil
@@ -143,8 +163,8 @@ func writableMounts(info string) []string {
 	return paths
 }
 
-func jailConfig(in invocation, l Limits, cgroup string) (string, error) {
-	data, err := os.ReadFile("/proc/self/mountinfo")
+func (h linuxHost) jailConfig(in invocation, l Limits, cgroup string) (string, error) {
+	data, err := h.read("/proc/self/mountinfo")
 	if err != nil {
 		return "", err
 	}
@@ -161,7 +181,7 @@ func jailConfig(in invocation, l Limits, cgroup string) (string, error) {
 		fmt.Fprintf(&b, "mount { src: %s dst: %s is_bind: true rw: %t nosuid: true nodev: true }\n", strconv.Quote(src), strconv.Quote(dest), rw)
 	}
 	readOnly := func(path string) error {
-		source, err := filepath.EvalSymlinks(path)
+		source, err := h.resolve(path)
 		if err != nil {
 			return err
 		}
@@ -177,7 +197,7 @@ func jailConfig(in invocation, l Limits, cgroup string) (string, error) {
 	// /run, /proc and /usr/local need explicit grants if a tool uses them.
 	var system []string
 	for _, path := range []string{"/bin", "/lib", "/lib64", "/usr/bin", "/usr/lib", "/usr/lib64"} {
-		_, err := os.Stat(path)
+		_, err := h.stat(path)
 		if os.IsNotExist(err) {
 			continue
 		}
@@ -203,7 +223,7 @@ func jailConfig(in invocation, l Limits, cgroup string) (string, error) {
 		if path == "/workspace" || strings.HasPrefix(path, "/workspace/") || path == "/tmp" || path == "/" {
 			return "", fmt.Errorf("read-only mount %q overlaps a reserved jail path", path)
 		}
-		if _, err := os.Stat(path); err != nil {
+		if _, err := h.stat(path); err != nil {
 			return "", err
 		}
 		if err := readOnly(path); err != nil {
@@ -216,7 +236,7 @@ func jailConfig(in invocation, l Limits, cgroup string) (string, error) {
 		if err != nil || !filepath.IsAbs(helper) {
 			return "", errors.New("install sandbox-net in the service's trusted PATH")
 		}
-		helper, err = filepath.EvalSymlinks(helper)
+		helper, err = h.resolve(helper)
 		if err != nil {
 			return "", err
 		}
@@ -232,7 +252,7 @@ func jailConfig(in invocation, l Limits, cgroup string) (string, error) {
 		}
 		mount(helper, jailLauncher, false)
 		for _, ca := range []string{"/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/ca-bundle.pem", "/etc/ssl/cert.pem", "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem"} {
-			if info, err := os.Stat(ca); err == nil && info.Mode().IsRegular() {
+			if info, err := h.stat(ca); err == nil && info.Mode().IsRegular() {
 				if err := readOnly(ca); err != nil {
 					return "", err
 				}
@@ -276,20 +296,20 @@ func validateNetLauncher(path string) error {
 
 // An unlinked host file cannot appear through a workspace or read grant that
 // includes the host temporary directory. nsjail receives it as a descriptor.
-func privateJailFile() (*os.File, error) {
-	f, err := os.CreateTemp("", "nsjail-")
+func (h linuxHost) privateJailFile() (*os.File, error) {
+	f, err := h.temp("", "nsjail-")
 	if err != nil {
 		return nil, err
 	}
-	if err := os.Remove(f.Name()); err != nil {
+	if err := h.remove(f.Name()); err != nil {
 		f.Close()
 		return nil, err
 	}
 	return f, nil
 }
 
-func runJail(ctx context.Context, jail string, p Profile, cfg string, stdout, stderr io.Writer, proxy *egressProxy) (int, error) {
-	config, err := privateJailFile()
+func (h linuxHost) runJail(ctx context.Context, jail string, p Profile, cfg string, stdout, stderr io.Writer, proxy *egressProxy) (int, error) {
+	config, err := h.privateJailFile()
 	if err != nil {
 		return -1, err
 	}
@@ -299,7 +319,7 @@ func runJail(ctx context.Context, jail string, p Profile, cfg string, stdout, st
 	}
 	// The supervisor's log FD is private. nsjail closes it during exec,
 	// so task stderr and task exit codes (even 255) cannot spoof startup.
-	log, err := privateJailFile()
+	log, err := h.privateJailFile()
 	if err != nil {
 		return -1, err
 	}
@@ -320,7 +340,7 @@ func runJail(ctx context.Context, jail string, p Profile, cfg string, stdout, st
 		err = cmd.Run()
 	} else {
 		var linkErr error
-		err, linkErr = runWithProxy(ctx, cmd, proxy)
+		err, linkErr = localProxySockets().runWithProxy(ctx, cmd, proxy)
 		if cause := context.Cause(ctx); cause != nil {
 			return -1, cause
 		}

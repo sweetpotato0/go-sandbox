@@ -13,16 +13,27 @@ import (
 	"syscall"
 )
 
+// hostProxySockets 提供 Linux 描述符到 Go 网络对象的所有权转换。
+type hostProxySockets struct {
+	pair     func(int, int, int) ([2]int, error)
+	conn     func(*os.File) (net.Conn, error)
+	listener func(*os.File) (net.Listener, error)
+}
+
+func localProxySockets() hostProxySockets {
+	return hostProxySockets{syscall.Socketpair, net.FileConn, net.FileListener}
+}
+
 // newProxyLink creates a private, message-oriented channel for one launch.
-func newProxyLink() (*net.UnixConn, *os.File, error) {
-	pair, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_SEQPACKET|syscall.SOCK_CLOEXEC, 0)
+func (h hostProxySockets) newProxyLink() (*net.UnixConn, *os.File, error) {
+	pair, err := h.pair(syscall.AF_UNIX, syscall.SOCK_SEQPACKET|syscall.SOCK_CLOEXEC, 0)
 	if err != nil {
 		return nil, nil, err
 	}
 	local := os.NewFile(uintptr(pair[0]), "host-control")
 	child := os.NewFile(uintptr(pair[1]), "jail-control")
 	defer local.Close()
-	conn, err := net.FileConn(local)
+	conn, err := h.conn(local)
 	if err != nil {
 		child.Close()
 		return nil, nil, err
@@ -33,7 +44,7 @@ func newProxyLink() (*net.UnixConn, *os.File, error) {
 // serveJailedProxy receives one IPv4 loopback TCP listener, starts the proxy, then sends
 // its credential-bearing URL over the private channel. It returns at task exit
 // or on setup failure. An exec error is reported privately by the launcher.
-func serveJailedProxy(control *net.UnixConn, serve func(net.Listener) error, proxyURL func(string) string) error {
+func (h hostProxySockets) serveJailedProxy(control *net.UnixConn, serve func(net.Listener) error, proxyURL func(string) string) error {
 	var msg [2]byte
 	// Linux limits a SCM_RIGHTS message to 253 descriptors. Always collect
 	// and close the descriptors installed by the kernel on a malformed packet.
@@ -42,23 +53,18 @@ func serveJailedProxy(control *net.UnixConn, serve func(net.Listener) error, pro
 	if err != nil {
 		return fmt.Errorf("receive jailed listener: %w", err)
 	}
-	messages, err := syscall.ParseSocketControlMessage(rights[:oob])
+	return h.acceptListener(control, serve, proxyURL, msg[:n], rights[:oob], flags)
+}
+
+func (h hostProxySockets) acceptListener(control *net.UnixConn, serve func(net.Listener) error, proxyURL func(string) string, msg, rights []byte, flags int) error {
+	files, count, err := receivedFiles(rights)
 	if err != nil {
 		return err
 	}
-	var files []*os.File
-	for _, m := range messages {
-		fds, err := syscall.ParseUnixRights(&m)
-		if err != nil {
-			continue
-		}
-		for _, fd := range fds {
-			f := os.NewFile(uintptr(fd), "jailed-listener")
-			defer f.Close()
-			files = append(files, f)
-		}
+	for _, f := range files {
+		defer f.Close()
 	}
-	if flags&(syscall.MSG_TRUNC|syscall.MSG_CTRUNC) != 0 || n != 1 || msg[0] != 'L' || len(messages) != 1 || len(files) != 1 {
+	if flags&(syscall.MSG_TRUNC|syscall.MSG_CTRUNC) != 0 || len(msg) != 1 || msg[0] != 'L' || count != 1 || len(files) != 1 {
 		return errors.New("invalid jailed listener handoff")
 	}
 	fd := int(files[0].Fd())
@@ -73,7 +79,7 @@ func serveJailedProxy(control *net.UnixConn, serve func(net.Listener) error, pro
 	if err != nil || !ok || loop.Port == 0 || loop.Addr != [4]byte{127, 0, 0, 1} {
 		return errors.New("jailed proxy must listen on IPv4 loopback")
 	}
-	listener, err := net.FileListener(files[0])
+	listener, err := h.listener(files[0])
 	if err != nil {
 		return err
 	}
@@ -88,7 +94,7 @@ func serveJailedProxy(control *net.UnixConn, serve func(net.Listener) error, pro
 	// nsjail holds a second copy of the child endpoint until task exit.
 	// A successful exec closes the launcher's descriptor atomically.
 	// The workload therefore cannot impersonate a launcher failure.
-	n, err = control.Read(msg[:])
+	n, err := control.Read(msg)
 	if err == nil || n != 0 {
 		return errors.New("jailed launcher could not execute the configured program")
 	}
@@ -98,11 +104,32 @@ func serveJailedProxy(control *net.UnixConn, serve func(net.Listener) error, pro
 	return err
 }
 
+// receivedFiles 从内核控制消息提取全部描述符，调用者负责关闭。
+func receivedFiles(rights []byte) ([]*os.File, int, error) {
+	messages, err := syscall.ParseSocketControlMessage(rights)
+	if err != nil {
+		return nil, 0, err
+	}
+	var files []*os.File
+	for _, m := range messages {
+		fds, err := syscall.ParseUnixRights(&m)
+		if err != nil {
+			continue
+		}
+		for _, fd := range fds {
+			f := os.NewFile(uintptr(fd), "jailed-listener")
+
+			files = append(files, f)
+		}
+	}
+	return files, len(messages), nil
+}
+
 // runWithProxy keeps the host side and its capability out of the command's
 // descriptor table. Close the supervisor's child endpoint after Start, so a
 // rejected launch also ends the exchange.
-func runWithProxy(ctx context.Context, cmd *exec.Cmd, proxy *egressProxy) (error, error) {
-	host, child, err := newProxyLink()
+func (h hostProxySockets) runWithProxy(ctx context.Context, cmd *exec.Cmd, proxy *egressProxy) (error, error) {
+	host, child, err := h.newProxyLink()
 	if err != nil {
 		return nil, err
 	}
@@ -119,7 +146,7 @@ func runWithProxy(ctx context.Context, cmd *exec.Cmd, proxy *egressProxy) (error
 	defer stop()
 	done := make(chan error, 1)
 	go func() {
-		err := serveJailedProxy(host, proxy.serve, proxy.URL)
+		err := h.serveJailedProxy(host, proxy.serve, proxy.URL)
 		if err != nil {
 			host.Close() // wake a launcher waiting for the acknowledgement
 		}

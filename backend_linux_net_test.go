@@ -190,7 +190,7 @@ func TestLinuxNetworkHandoffRejectsInvalidRights(t *testing.T) {
 		{"missing", nil}, {"regular", []int{int(file.Fd())}}, {"many", []int{int(file.Fd()), int(wide.Fd())}}, {"wildcard", []int{int(wide.Fd())}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			c, peer, err := newProxyLink()
+			c, peer, err := localProxySockets().newProxyLink()
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -206,7 +206,7 @@ func TestLinuxNetworkHandoffRejectsInvalidRights(t *testing.T) {
 			if err := syscall.Sendmsg(int(peer.Fd()), []byte{'L'}, rights, nil, 0); err != nil {
 				t.Fatal(err)
 			}
-			err = serveJailedProxy(c, func(net.Listener) error { t.Fatal("invalid listener accepted"); return nil }, func(string) string { t.Fatal("invalid listener acknowledged"); return "" })
+			err = localProxySockets().serveJailedProxy(c, func(net.Listener) error { t.Fatal("invalid listener accepted"); return nil }, func(string) string { t.Fatal("invalid listener acknowledged"); return "" })
 			if err == nil {
 				t.Fatal("invalid handoff succeeded")
 			}
@@ -240,7 +240,7 @@ func TestLinuxNetworkExecFailureIsPrivate(t *testing.T) {
 func TestLinuxNetworkLauncherNeedsAcknowledgement(t *testing.T) {
 	requireLinuxNetwork(t)
 	for _, ack := range []string{"", "http://user:secret@127.0.0.1:0"} {
-		host, child, err := newProxyLink()
+		host, child, err := localProxySockets().newProxyLink()
 		if err != nil {
 			t.Fatal(err)
 		}
