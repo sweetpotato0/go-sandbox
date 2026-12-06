@@ -9,7 +9,9 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
+	"time"
 
 	"example.com/go-sandbox"
 	"example.com/go-sandbox/script"
@@ -17,8 +19,22 @@ import (
 
 const sourceLimit = 64 << 10
 
-func configFromEnvironment() script.Config {
-	return script.Config{Python: script.PythonConfig{
+func networkFromEnvironment(value string) sandbox.NetworkPolicy {
+	value = strings.TrimSpace(value)
+	if value == "*" {
+		return sandbox.NetworkPolicy{AllowAll: true}
+	}
+	var policy sandbox.NetworkPolicy
+	if value != "" {
+		for _, target := range strings.Split(value, ",") {
+			policy.Allow = append(policy.Allow, strings.TrimSpace(target))
+		}
+	}
+	return policy
+}
+
+func configFromEnvironment() (script.Config, error) {
+	cfg := script.Config{Python: script.PythonConfig{
 		Program:     os.Getenv("SANDBOX_PYTHON"),
 		Builtins:    os.Getenv("SANDBOX_PYTHON_BUILTINS") == "1",
 		ReadOnly:    filepath.SplitList(os.Getenv("SANDBOX_PYTHON_READONLY")),
@@ -26,6 +42,25 @@ func configFromEnvironment() script.Config {
 		Wheelhouse:  os.Getenv("SANDBOX_WHEELHOUSE"),
 		PipLibrary:  os.Getenv("SANDBOX_PIP_LIBRARY"),
 	}}
+	if limit := os.Getenv("SANDBOX_MAX_DURATION"); limit != "" {
+		value, err := time.ParseDuration(limit)
+		if err != nil {
+			return cfg, fmt.Errorf("SANDBOX_MAX_DURATION：%w", err)
+		}
+		cfg.MaxDuration = value
+	}
+	lock, index, allow := os.Getenv("SANDBOX_PIP_REQUIREMENTS"), os.Getenv("SANDBOX_PIP_INDEX_URL"), os.Getenv("SANDBOX_PIP_ALLOW")
+	if lock != "" || index != "" || allow != "" {
+		cfg.Python.Index = &script.PackageIndex{URL: index, RequirementsFile: lock, Network: networkFromEnvironment(allow), CAFile: os.Getenv("SANDBOX_PIP_CA")}
+	}
+	if allow := os.Getenv("SANDBOX_SCRIPT_ALLOW"); allow != "" {
+		policy := networkFromEnvironment(allow)
+		cfg.Network = map[string]sandbox.NetworkPolicy{"python": policy, "shell": policy}
+		if cfg.Python.Index != nil || cfg.Python.Wheelhouse != "" {
+			cfg.Network["python-project"] = policy
+		}
+	}
+	return cfg, nil
 }
 
 func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) (code int, err error) {
@@ -36,7 +71,11 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	if err != nil {
 		return 1, err
 	}
-	engine, err := script.New(configFromEnvironment())
+	cfg, err := configFromEnvironment()
+	if err != nil {
+		return 1, err
+	}
+	engine, err := script.New(cfg)
 	if err != nil {
 		return 1, err
 	}

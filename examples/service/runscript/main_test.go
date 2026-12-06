@@ -120,7 +120,11 @@ func TestDeploymentEnvironment(t *testing.T) {
 	t.Setenv("SANDBOX_PYTHON_PACKAGES", "/packages")
 	t.Setenv("SANDBOX_WHEELHOUSE", "/wheels")
 	t.Setenv("SANDBOX_PIP_LIBRARY", "/pip")
-	p := configFromEnvironment().Python
+	cfg, err := configFromEnvironment()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := cfg.Python
 	if p.Program != "/tools/python" || !slices.Equal(p.ReadOnly, []string{"/tools/a", "/tools/b"}) || p.PackagesDir != "/packages" || p.Wheelhouse != "/wheels" || p.PipLibrary != "/pip" {
 		t.Fatalf("配置没有按环境透传：%+v", p)
 	}
@@ -210,5 +214,27 @@ func TestTerminationSignalCLI(t *testing.T) {
 		if err != nil || code != 137 {
 			t.Fatalf("%s: %d, %v", source, code, err)
 		}
+	}
+}
+
+func TestOnlinePackageDeployment(t *testing.T) {
+	t.Setenv("SANDBOX_PIP_REQUIREMENTS", "/tmp/requirements.txt")
+	t.Setenv("SANDBOX_PIP_INDEX_URL", "https://packages.example/simple")
+	t.Setenv("SANDBOX_PIP_ALLOW", "*")
+	t.Setenv("SANDBOX_SCRIPT_ALLOW", "*")
+	t.Setenv("SANDBOX_MAX_DURATION", "3m")
+	cfg, err := configFromEnvironment()
+	if err != nil || cfg.Python.Index == nil || !cfg.Python.Index.Network.AllowAll || !cfg.Network["python-project"].AllowAll || cfg.MaxDuration != 3*time.Minute {
+		t.Fatal(cfg, err)
+	}
+	t.Setenv("SANDBOX_SCRIPT_ALLOW", "")
+	t.Setenv("SANDBOX_PIP_ALLOW", "a.example:443, b.example:443")
+	cfg, err = configFromEnvironment()
+	if err != nil || cfg.Network["python-project"].AllowAll || !slices.Equal(cfg.Python.Index.Network.Allow, []string{"a.example:443", "b.example:443"}) {
+		t.Fatal(cfg, err)
+	}
+	t.Setenv("SANDBOX_MAX_DURATION", "oops")
+	if code, err := run(t.Context(), []string{"python-project"}, strings.NewReader(""), io.Discard, io.Discard); code != 1 || err == nil {
+		t.Fatal(code, err)
 	}
 }
