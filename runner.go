@@ -28,7 +28,8 @@ type Profile struct {
 	Program   string
 	Args      []string
 	ReadOnly  []string
-	AllowArgs bool // Allow the caller to append literal argv entries after Args.
+	Network   NetworkPolicy // Outbound host:port grants; empty keeps network access disabled.
+	AllowArgs bool          // Allow the caller to append literal argv entries after Args.
 }
 
 // Limits are optional hard limits for each task. Zero leaves a limit unset.
@@ -61,6 +62,7 @@ type Result struct {
 type invocation struct {
 	Workspace, Scratch string
 	Profile            Profile
+	Proxy              *egressProxy
 }
 type backend func(context.Context, invocation, io.Writer, io.Writer) (int, error)
 
@@ -105,6 +107,14 @@ func newRunner(config Config, run backend) (*Runner, error) {
 		}
 		p.Args = slices.Clone(p.Args)
 		p.ReadOnly = slices.Clone(p.ReadOnly)
+		p.Network.Allow = slices.Clone(p.Network.Allow)
+		for i, entry := range p.Network.Allow {
+			addr, err := authority(entry)
+			if err != nil {
+				return nil, fmt.Errorf("network grant %q in profile %q: %w", entry, name, err)
+			}
+			p.Network.Allow[i] = addr
+		}
 		profiles[name] = p
 	}
 	config.Profiles = profiles
@@ -187,7 +197,12 @@ func (r *Runner) Run(ctx context.Context, req Request, streams Streams) (result 
 		return result, cause
 	}
 	output := &outputBudget{left: r.config.MaxOutputBytes, cancel: cancel}
-	result.ExitCode, err = r.exec(timed, invocation{work, scratch, p}, output.writer(streams.Stdout), output.writer(streams.Stderr))
+	job := invocation{Workspace: work, Scratch: scratch, Profile: p}
+	if len(p.Network.Allow) > 0 {
+		job.Proxy = newEgressProxy(timed, p.Network.Allow)
+		defer job.Proxy.close()
+	}
+	result.ExitCode, err = r.exec(timed, job, output.writer(streams.Stdout), output.writer(streams.Stderr))
 	result.Truncated = output.truncated
 	if cause := context.Cause(timed); cause != nil {
 		return result, cause
