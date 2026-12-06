@@ -11,6 +11,7 @@ import (
 	"errors"
 	"io"
 	"log"
+	"maps"
 	"net/http"
 	"sort"
 	"strings"
@@ -54,6 +55,14 @@ type service struct {
 	done        sync.WaitGroup
 	closed      bool
 	sessionRuns int
+	// writeMu serializes snapshot generations. The job index remains readable during disk I/O.
+	writeMu       sync.Mutex
+	writeSnapshot func(string, map[string]storedJob) error
+	admissions    chan struct{}
+	responses     chan struct{}
+	stopping      chan struct{}
+	unsaved       map[string]error
+	pendingWrites int
 }
 
 func newService(cfg settings, token string, runner executor) (*service, error) {
@@ -61,6 +70,13 @@ func newService(cfg settings, token string, runner executor) (*service, error) {
 		return nil, errors.New("set SANDBOXD_TOKEN to a bearer token")
 	}
 	s := &service{cfg: cfg, runner: runner, digest: sha256.Sum256([]byte(token)), jobs: map[string]storedJob{}, cancel: map[string]context.CancelFunc{}}
+	s.writeSnapshot = saveSnapshot
+	capacity := max(1, cfg.MaxConcurrent+cfg.MaxQueued)
+	s.admissions = make(chan struct{}, capacity)
+	// One slow response must not prevent the next execution at single concurrency.
+	s.responses = make(chan struct{}, max(2, capacity))
+	s.stopping = make(chan struct{})
+	s.unsaved = make(map[string]error)
 	if err := s.restore(); err != nil {
 		return nil, err
 	}
@@ -139,60 +155,96 @@ func (s *service) submit(w http.ResponseWriter, r *http.Request) {
 			argsHash = hex.EncodeToString(hash[:])
 		}
 	}
+	// Bound requests waiting for the snapshot writer independently of execution.
+	select {
+	case s.admissions <- struct{}{}:
+	default:
+		replyError(w, 429, "admission_busy", "Job admission is at capacity.")
+		return
+	}
+	existing, accepted, failure := s.accept(in.Workspace, in.Profile, in.Args, keyHash, argsHash)
+	<-s.admissions
+	if failure != nil {
+		replyError(w, failure.status, failure.code, failure.message)
+		return
+	}
+	w.Header().Set("Location", "/v1/jobs/"+existing.ID)
+	if accepted {
+		reply(w, http.StatusAccepted, existing)
+	} else {
+		s.replyJob(w, existing)
+	}
+}
+
+type submissionFailure struct {
+	status  int
+	code    string
+	message string
+}
+
+// Hold writeMu across copy, write and publication. Readers only see generations
+// that have reached storage, and GET and DELETE never wait for fsync.
+func (s *service) accept(workspace, profileName string, args []string, keyHash, argsHash string) (job, bool, *submissionFailure) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
 	s.mu.Lock()
+	reject := func(status int, code, message string) (job, bool, *submissionFailure) {
+		s.mu.Unlock()
+		return job{}, false, &submissionFailure{status, code, message}
+	}
 	if keyHash != "" {
 		for _, existing := range s.jobs {
-			if existing.IdempotencyHash != keyHash {
-				continue
+			if existing.IdempotencyHash == keyHash {
+				if existing.Workspace != workspace || existing.Profile != profileName || existing.ArgsHash != argsHash {
+					return reject(409, "key_conflict", "The idempotency key belongs to a different request.")
+				}
+				if s.unsaved[existing.ID] != nil {
+					return reject(503, "state_unavailable", "The job result is awaiting durable storage.")
+				}
+				s.mu.Unlock()
+				return existing.job, false, nil
 			}
-			s.mu.Unlock()
-			if existing.Workspace != in.Workspace || existing.Profile != in.Profile || existing.ArgsHash != argsHash {
-				replyError(w, 409, "key_conflict", "The idempotency key belongs to a different request.")
-				return
-			}
-			w.Header().Set("Location", "/v1/jobs/"+existing.ID)
-			reply(w, http.StatusOK, existing.job)
-			return
 		}
 	}
-	path, ok := s.cfg.Workspaces[in.Workspace]
-	profile, known := s.cfg.Profiles[in.Profile]
+	path, ok := s.cfg.Workspaces[workspace]
+	profile, known := s.cfg.Profiles[profileName]
 	if !ok || !known {
-		s.mu.Unlock()
-		replyError(w, 400, "unknown_target", "Choose a configured workspace and profile.")
-		return
+		return reject(400, "unknown_target", "Choose a configured workspace and profile.")
 	}
-	if code, msg := argError(profile, in.Args); code != "" {
-		s.mu.Unlock()
-		replyError(w, 400, code, msg)
-		return
+	if code, msg := argError(profile, args); code != "" {
+		return reject(400, code, msg)
 	}
 	if s.closed {
-		s.mu.Unlock()
-		replyError(w, 503, "unavailable", "The service is shutting down.")
-		return
+		return reject(503, "unavailable", "The service is shutting down.")
+	}
+	// Preserve the bounded result buffers until storage recovers.
+	if len(s.unsaved) > 0 || s.pendingWrites >= cap(s.admissions) {
+		return reject(503, "state_unavailable", "Job results are awaiting durable storage.")
 	}
 	if s.atCapacity() {
-		s.mu.Unlock()
-		replyError(w, 429, "queue_full", "All job slots are occupied.")
-		return
+		return reject(429, "queue_full", "All job slots are occupied.")
 	}
-	j := storedJob{job: job{ID: rand.Text(), Workspace: in.Workspace, Profile: in.Profile, State: "accepted", Accepted: time.Now().UTC()}, IdempotencyHash: keyHash, ArgsHash: argsHash}
-	s.jobs[j.ID] = j
-	if err := s.save(); err != nil {
-		delete(s.jobs, j.ID)
-		s.mu.Unlock()
-		log.Printf("save accepted job: %v", err)
-		replyError(w, 503, "state_unavailable", "The job could not be recorded.")
-		return
-	}
+	j := storedJob{job: job{ID: rand.Text(), Workspace: workspace, Profile: profileName, State: "accepted", Accepted: time.Now().UTC()}, IdempotencyHash: keyHash, ArgsHash: argsHash}
 	ctx, cancel := context.WithCancel(context.Background())
 	s.cancel[j.ID] = cancel
 	s.done.Add(1)
+	next := maps.Clone(s.jobs)
+	next[j.ID] = j
 	s.mu.Unlock()
-	go s.run(ctx, j, sandbox.Request{Workspace: path, Profile: in.Profile, Args: in.Args})
-	w.Header().Set("Location", "/v1/jobs/"+j.ID)
-	reply(w, http.StatusAccepted, j.job)
+	if err := s.writeSnapshot(s.cfg.StateFile, next); err != nil {
+		cancel()
+		s.mu.Lock()
+		delete(s.cancel, j.ID)
+		s.mu.Unlock()
+		s.done.Done()
+		log.Printf("save accepted job: %v", err)
+		return job{}, false, &submissionFailure{503, "state_unavailable", "The job could not be recorded."}
+	}
+	s.mu.Lock()
+	s.jobs = next
+	s.mu.Unlock()
+	go s.run(ctx, j, sandbox.Request{Workspace: path, Profile: profileName, Args: args})
+	return j.job, true, nil
 }
 
 func (s *service) run(ctx context.Context, j storedJob, req sandbox.Request) {
@@ -214,24 +266,53 @@ func (s *service) run(ctx context.Context, j storedJob, req sandbox.Request) {
 	}
 	j.Ended = time.Now().UTC()
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	s.cancel[j.ID]()
 	delete(s.cancel, j.ID)
-	s.jobs[j.ID] = j
-	s.trim()
-	if err := s.save(); err != nil {
+	s.pendingWrites++
+	s.mu.Unlock()
+	for {
+		err := s.finish(j)
+		if err == nil {
+			return
+		}
 		log.Printf("save completed job %s: %v", j.ID, err)
+		select {
+		case <-s.stopping:
+			return
+		case <-time.After(time.Second):
+		}
 	}
 }
 
-func (s *service) trim() {
+func (s *service) finish(j storedJob) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	s.mu.Lock()
+	next := maps.Clone(s.jobs)
+	s.mu.Unlock()
+	next[j.ID] = j
+	trim(next, s.cfg.Retain)
+	err := s.writeSnapshot(s.cfg.StateFile, next)
+	s.mu.Lock()
+	if err == nil {
+		s.jobs = next
+		s.pendingWrites--
+		delete(s.unsaved, j.ID)
+	} else {
+		s.unsaved[j.ID] = err
+	}
+	s.mu.Unlock()
+	return err
+}
+
+func trim(jobs map[string]storedJob, retain int) {
 	var ended []job
-	for _, j := range s.jobs {
+	for _, j := range jobs {
 		if !j.Ended.IsZero() {
 			ended = append(ended, j.job)
 		}
 	}
-	if len(ended) <= s.cfg.Retain {
+	if len(ended) <= retain {
 		return
 	}
 	sort.Slice(ended, func(i, j int) bool {
@@ -240,20 +321,26 @@ func (s *service) trim() {
 		}
 		return ended[i].Ended.Before(ended[j].Ended)
 	})
-	for _, j := range ended[:len(ended)-s.cfg.Retain] {
-		delete(s.jobs, j.ID)
+	for _, j := range ended[:len(ended)-retain] {
+		delete(jobs, j.ID)
 	}
 }
 
 func (s *service) status(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
-	j, ok := s.jobs[r.PathValue("id")]
+	id := r.PathValue("id")
+	j, ok := s.jobs[id]
+	pending := s.unsaved[id] != nil
 	s.mu.Unlock()
 	if !ok {
 		replyError(w, 404, "unknown_job", "The requested job is unavailable.")
 		return
 	}
-	reply(w, 200, j.job)
+	if pending {
+		replyError(w, 503, "state_unavailable", "The job result is awaiting durable storage.")
+		return
+	}
+	s.replyJob(w, j.job)
 }
 
 func (s *service) stop(w http.ResponseWriter, r *http.Request) {
@@ -271,12 +358,40 @@ func (s *service) stop(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (s *service) close() {
+func (s *service) reserveResponse() bool {
+	select {
+	case s.responses <- struct{}{}:
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *service) replyJob(w http.ResponseWriter, j job) {
+	if !s.reserveResponse() {
+		replyError(w, 429, "response_busy", "Result delivery is at capacity.")
+		return
+	}
+	defer func() { <-s.responses }()
+	reply(w, 200, j)
+}
+
+func (s *service) close() error {
 	s.mu.Lock()
-	s.closed = true
+	if !s.closed {
+		s.closed = true
+		close(s.stopping)
+	}
 	for _, cancel := range s.cancel {
 		cancel()
 	}
 	s.mu.Unlock()
 	s.done.Wait()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var err error
+	for _, cause := range s.unsaved {
+		err = errors.Join(err, cause)
+	}
+	return err
 }

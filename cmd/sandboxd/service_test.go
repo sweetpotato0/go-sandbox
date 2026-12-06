@@ -147,7 +147,7 @@ func TestRetainRestartAndNoReplay(t *testing.T) {
 	}
 	prev := job{ID: "previous", State: "accepted", Accepted: time.Now().UTC()}
 	s.jobs[prev.ID] = storedJob{job: prev}
-	if err := s.save(); err != nil {
+	if err := saveSnapshot(s.cfg.StateFile, s.jobs); err != nil {
 		t.Fatal(err)
 	}
 	restored, err = newService(cfg, "key", nil)

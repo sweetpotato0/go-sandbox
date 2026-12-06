@@ -139,15 +139,24 @@ func (s *service) execute(w http.ResponseWriter, r *http.Request, session *sandb
 		}
 		return
 	}
+	if !s.reserveResponse() {
+		s.mu.Unlock()
+		replyError(w, 429, "response_busy", "Result delivery is at capacity.")
+		return
+	}
+	defer func() { <-s.responses }()
 	s.sessionRuns++
 	s.mu.Unlock()
-	defer func() { s.mu.Lock(); s.sessionRuns--; s.mu.Unlock() }()
+
 	// Run may wait in the shared queue before its execution timeout starts.
 	// Apply the ordinary response timeout again when the result is ready.
 	rc := http.NewResponseController(w)
 	_ = rc.SetWriteDeadline(time.Time{})
 	var out, diag bytes.Buffer
 	result, err := session.Run(r.Context(), in.Profile, in.Args, sandbox.Streams{Stdout: &out, Stderr: &diag})
+	s.mu.Lock()
+	s.sessionRuns--
+	s.mu.Unlock()
 	_ = rc.SetWriteDeadline(time.Now().Add(30 * time.Second))
 	if err != nil {
 		sessionError(w, err)

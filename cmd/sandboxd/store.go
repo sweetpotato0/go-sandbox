@@ -45,23 +45,22 @@ func (s *service) restore() error {
 		}
 		s.jobs[id] = j
 	}
-	s.trim()
-	return s.save()
+	trim(s.jobs, s.cfg.Retain)
+	return s.writeSnapshot(s.cfg.StateFile, s.jobs)
 }
 
 // save replaces one private snapshot after writing all bytes to stable storage.
-// The caller holds the service lock or is still starting.
-func (s *service) save() error {
-	if s.cfg.StateFile == "" {
+func saveSnapshot(path string, jobs map[string]storedJob) error {
+	if path == "" {
 		return nil
 	}
-	dir := filepath.Dir(s.cfg.StateFile)
+	dir := filepath.Dir(path)
 	f, err := os.CreateTemp(dir, ".sandboxd-*")
 	if err != nil {
 		return err
 	}
 	defer os.Remove(f.Name())
-	if err = json.NewEncoder(f).Encode(s.jobs); err == nil {
+	if err = json.NewEncoder(f).Encode(jobs); err == nil {
 		err = f.Sync()
 	}
 	closeErr := f.Close()
@@ -71,7 +70,7 @@ func (s *service) save() error {
 	if closeErr != nil {
 		return closeErr
 	}
-	if err = os.Rename(f.Name(), s.cfg.StateFile); err != nil {
+	if err = os.Rename(f.Name(), path); err != nil {
 		return err
 	}
 	d, err := os.Open(dir)

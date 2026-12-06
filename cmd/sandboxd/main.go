@@ -54,10 +54,10 @@ func load(path string) (settings, sandbox.Config, error) {
 			return cfg, rc, fmt.Errorf("workspace %q needs a name and absolute path", name)
 		}
 		resolved, err := filepath.EvalSymlinks(p)
-		if err != nil {
-			return cfg, rc, err
+		var st os.FileInfo
+		if err == nil {
+			st, err = os.Stat(resolved)
 		}
-		st, err := os.Stat(resolved)
 		if err != nil {
 			return cfg, rc, err
 		}
@@ -77,7 +77,7 @@ func load(path string) (settings, sandbox.Config, error) {
 	return cfg, rc, nil
 }
 
-func serve(ctx context.Context, path string, listen func(string, string) (net.Listener, error)) error {
+func serve(ctx context.Context, path string, listen func(string, string) (net.Listener, error)) (err error) {
 	cfg, rc, err := load(path)
 	if err != nil {
 		return err
@@ -96,7 +96,7 @@ func serve(ctx context.Context, path string, listen func(string, string) (net.Li
 	if err != nil {
 		return err
 	}
-	defer s.close()
+	defer func() { err = errors.Join(err, s.close()) }()
 	opts, err := cfg.Sessions.options()
 	if err != nil {
 		return err
@@ -105,11 +105,7 @@ func serve(ctx context.Context, path string, listen func(string, string) (net.Li
 	if err != nil {
 		return err
 	}
-	defer func() {
-		if err := s.sessions.Close(); err != nil {
-			log.Printf("closing sessions: %v", err)
-		}
-	}()
+	defer func() { err = errors.Join(err, s.sessions.Close()) }()
 	listener, err := listen("tcp", cfg.Listen)
 	if err != nil {
 		return err
