@@ -93,10 +93,7 @@ func pythonProfiles(config PythonConfig, profiles map[string]sandbox.Profile) (*
 	if pythonErr == nil {
 		profiles["python"] = plain
 	}
-	if config.Wheelhouse == "" {
-		return bundle, pythonErr, errors.New("python-project 需要配置 Python.Wheelhouse")
-	}
-	install, projectErr := installProfile(base, config.Wheelhouse, config.PipLibrary)
+	install, projectErr := projectInstallProfile(base, config)
 	if projectErr == nil {
 		profiles["install-project"] = install
 		profiles["python-project"] = scriptWithPackages(execution, append([]string{"deps"}, wheels...)...)

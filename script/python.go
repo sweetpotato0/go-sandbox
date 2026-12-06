@@ -13,12 +13,13 @@ import (
 
 // PythonConfig 由调用方指定 Python 解释器及其可读取的依赖。
 type PythonConfig struct {
-	Program     string   // 解释器的绝对路径。留空时查找当前平台的系统 Python。
-	ReadOnly    []string // 解释器运行所需的额外只读路径，每项均为绝对路径。
-	PackagesDir string   // 预装依赖的绝对目录，优先于内置库。
-	Builtins    bool     // 向两种 Python 模式提供内置的 jmespath 和 tabulate。
-	Wheelhouse  string   // 项目依赖的绝对目录，包含 wheel 文件和带哈希的 requirements.txt。
-	PipLibrary  string   // 包含 pip 包的绝对目录。留空时使用解释器自带的 pip。
+	Program     string        // 解释器的绝对路径。留空时查找当前平台的系统 Python。
+	ReadOnly    []string      // 解释器运行所需的额外只读路径，每项均为绝对路径。
+	PackagesDir string        // 预装依赖的绝对目录，优先于内置库。
+	Builtins    bool          // 向两种 Python 模式提供内置的 jmespath 和 tabulate。
+	Index       *PackageIndex // 可选在线索引，安装阶段单独使用其网络策略。
+	Wheelhouse  string        // 项目依赖的绝对目录，包含 wheel 文件和带哈希的 requirements.txt。
+	PipLibrary  string        // 包含 pip 包的绝对目录。留空时使用解释器自带的 pip。
 }
 
 func pythonBaseProfile(config PythonConfig) (sandbox.Profile, error) {

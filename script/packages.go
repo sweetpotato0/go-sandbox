@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -26,10 +28,96 @@ func installProfile(python sandbox.Profile, wheelhouse, pipLibrary string) (sand
 	if err := checkPackageFile(lock); err != nil {
 		return sandbox.Profile{}, err
 	}
+	p, err := pipProfile(python, pipLibrary, []string{house})
+	if err != nil {
+		return sandbox.Profile{}, err
+	}
+	p.Args = append(p.Args, "--no-index", "--no-cache-dir", "--only-binary=:all:", "--require-hashes", "--no-compile", "--find-links", house, "--target", "deps", "-r", lock)
+	return p, nil
+}
+
+// PackageIndex 指定由业务服务选择的在线包索引与安装时的出口。URL 留空使用 PyPI。
+type PackageIndex struct {
+	URL              string
+	RequirementsFile string                // 部署方维护的 requirements 文件的绝对路径。
+	Network          sandbox.NetworkPolicy // 索引和 wheel 所在站点都需要授权。
+	CAFile           string                // 内部源使用的 PEM 根证书文件。留空使用运行时证书。
+	RequireHashes    bool                  // 强制 pip 对全部依赖执行哈希检查。
+}
+
+func projectInstallProfile(python sandbox.Profile, config PythonConfig) (sandbox.Profile, error) {
+	if config.Index == nil {
+		if config.Wheelhouse == "" {
+			return sandbox.Profile{}, errors.New("python-project 需要配置 Python.Wheelhouse 或 Python.Index")
+		}
+		return installProfile(python, config.Wheelhouse, config.PipLibrary)
+	}
+	if config.Wheelhouse != "" {
+		return sandbox.Profile{}, errors.New("请选择 Python.Index 或 Python.Wheelhouse 作为项目依赖来源")
+	}
+	i := config.Index
+	address := i.URL
+	if address == "" {
+		address = "https://pypi.org/simple"
+	}
+	u, err := url.Parse(address)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.HasSuffix(u.Host, ":") {
+		return sandbox.Profile{}, errors.New("Python.Index.URL 需要无用户信息、查询或片段的 HTTPS 索引地址")
+	}
+	port := u.Port()
+	if port == "" {
+		port = "443"
+	}
+	permitted, err := i.Network.Permits(net.JoinHostPort(u.Hostname(), port))
+	if err != nil {
+		return sandbox.Profile{}, fmt.Errorf("Python.Index.Network：%w", err)
+	}
+	if !permitted {
+		return sandbox.Profile{}, errors.New("Python.Index.Network 未授权此包索引")
+	}
+	lock, err := deploymentFile("Python.Index.RequirementsFile", i.RequirementsFile)
+	if err != nil {
+		return sandbox.Profile{}, err
+	}
+	read := []string{lock}
+	cert := ""
+	if i.CAFile != "" {
+		cert, err = deploymentFile("Python.Index.CAFile", i.CAFile)
+		if err != nil {
+			return sandbox.Profile{}, err
+		}
+		read = append(read, cert)
+	}
+	p, err := pipProfile(python, config.PipLibrary, read)
+	if err != nil {
+		return sandbox.Profile{}, err
+	}
+	p.Network = i.Network
+	p.Args = append(p.Args, "--index-url", address, "--no-cache-dir", "--only-binary=:all:", "--no-compile", "--retries", "0", "--target", "deps", "-r", lock)
+	if cert != "" {
+		p.Args = append(p.Args, "--cert", cert)
+	}
+	if i.RequireHashes {
+		p.Args = append(p.Args, "--require-hashes")
+	}
+	return p, nil
+}
+
+func deploymentFile(setting, name string) (string, error) {
+	if !filepath.IsAbs(name) {
+		return "", fmt.Errorf("%s 需要绝对文件路径", setting)
+	}
+	if err := checkPackageFile(name); err != nil {
+		return "", err
+	}
+	return filepath.EvalSymlinks(name)
+}
+
+func pipProfile(python sandbox.Profile, pipLibrary string, grants []string) (sandbox.Profile, error) {
 	p := sandbox.Profile{
 		Program:  python.Program,
 		Args:     []string{"-I"},
-		ReadOnly: append(slices.Clone(python.ReadOnly), house),
+		ReadOnly: append(slices.Clone(python.ReadOnly), grants...),
 	}
 	if runtime.GOOS == "darwin" {
 		// pip 用 platform.mac_ver() 获取系统版本，以选择兼容的 wheel。
@@ -37,6 +125,14 @@ func installProfile(python sandbox.Profile, wheelhouse, pipLibrary string) (sand
 	}
 	// 在持有会话操作锁时独占创建目标；pip 对已有 target 会跳过同名包。
 	const launcher = `import os, runpy, sys
+os.environ["PIP_CONFIG_FILE"] = os.devnull
+if "--index-url" in sys.argv:
+    # requests 优先级高于 pip 的会话级 verify。统一使用部署者选定的 CA。
+    if "--cert" in sys.argv:
+        os.environ["REQUESTS_CA_BUNDLE"] = sys.argv[sys.argv.index("--cert") + 1]
+    elif os.environ.get("SSL_CERT_FILE"):
+        sys.argv.extend(["--cert", os.environ["SSL_CERT_FILE"]])
+        os.environ["REQUESTS_CA_BUNDLE"] = os.environ["SSL_CERT_FILE"]
 try:
     os.mkdir("deps")
 except FileExistsError:
@@ -47,6 +143,7 @@ if library:
 runpy.run_module("pip", run_name="__main__", alter_sys=True)
 `
 	var library string
+	var err error
 	if pipLibrary != "" {
 		library, err = packageDirectory("PythonConfig.PipLibrary", pipLibrary)
 		if err != nil {
@@ -59,9 +156,7 @@ runpy.run_module("pip", run_name="__main__", alter_sys=True)
 		p.ReadOnly = append(p.ReadOnly, library)
 	}
 	p.Args = append(p.Args, "-B", "-c", launcher, library)
-	p.Args = append(p.Args, "--isolated", "--disable-pip-version-check", "install",
-		"--no-index", "--no-cache-dir", "--only-binary=:all:", "--require-hashes", "--no-compile",
-		"--find-links", house, "--target", "deps", "-r", lock)
+	p.Args = append(p.Args, "--isolated", "--disable-pip-version-check", "install")
 	return p, nil
 }
 
