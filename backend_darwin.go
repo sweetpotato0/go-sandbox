@@ -16,14 +16,30 @@ import (
 
 const seatbelt = "/usr/bin/sandbox-exec"
 
+// 通过同一个宿主适配器检查并启动 Seatbelt。
+type seatbeltHost struct {
+	path   string
+	pipe   func() (*os.File, *os.File, error)
+	stat   func(string) (os.FileInfo, error)
+	listen func(context.Context, string, string) (net.Listener, error)
+}
+
+func defaultSeatbeltHost() seatbeltHost {
+	return seatbeltHost{seatbelt, os.Pipe, os.Stat, (&net.ListenConfig{}).Listen}
+}
+
 func platformBackend(limits Limits) (backend, error) {
+	return defaultSeatbeltHost().backend(limits)
+}
+
+func (h seatbeltHost) backend(limits Limits) (backend, error) {
 	if limits != (Limits{}) {
 		return nil, fmt.Errorf("Seatbelt cannot enforce per-task CPU, memory, or PID quotas: %w", ErrUnsupportedLimit)
 	}
-	if _, err := exec.LookPath(seatbelt); err != nil {
+	if _, err := exec.LookPath(h.path); err != nil {
 		return nil, fmt.Errorf("locating Seatbelt: %w", err)
 	}
-	return runSeatbelt, nil
+	return h.run, nil
 }
 
 // The root directory itself is opened by dyld at process startup. Its contents
@@ -48,7 +64,7 @@ const seatbeltBase = `(version 1)
 (deny file-clone (vnode-type DIRECTORY))
 `
 
-func seatbeltArgs(job invocation, proxyPort int) ([]string, error) {
+func (h seatbeltHost) args(job invocation, proxyPort int) ([]string, error) {
 	scratch, err := filepath.EvalSymlinks(job.Scratch)
 	if err != nil {
 		return nil, err
@@ -57,7 +73,7 @@ func seatbeltArgs(job invocation, proxyPort int) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	info, err := os.Stat(program)
+	info, err := h.stat(program)
 	if err != nil {
 		return nil, err
 	}
@@ -107,11 +123,11 @@ func intersects(a, b string) bool {
 	return a == b || strings.HasPrefix(a, b+"/") || strings.HasPrefix(b, a+"/")
 }
 
-func runSeatbelt(ctx context.Context, job invocation, stdout, stderr io.Writer) (int, error) {
+func (h seatbeltHost) run(ctx context.Context, job invocation, stdout, stderr io.Writer) (int, error) {
 	var port int
 	var proxyURL string
 	if job.Proxy != nil {
-		l, err := (&net.ListenConfig{}).Listen(ctx, "tcp4", "127.0.0.1:0")
+		l, err := h.listen(ctx, "tcp4", "127.0.0.1:0")
 		if err != nil {
 			return -1, fmt.Errorf("open sandbox proxy listener: %w", err)
 		}
@@ -121,17 +137,17 @@ func runSeatbelt(ctx context.Context, job invocation, stdout, stderr io.Writer) 
 			return -1, fmt.Errorf("serve sandbox proxy: %w", err)
 		}
 	}
-	args, err := seatbeltArgs(job, port)
+	args, err := h.args(job, port)
 	if err != nil {
 		return -1, err
 	}
-	ready, marker, err := os.Pipe()
+	ready, marker, err := h.pipe()
 	if err != nil {
 		return -1, err
 	}
 	defer ready.Close()
 
-	cmd := exec.CommandContext(ctx, seatbelt, args...)
+	cmd := exec.CommandContext(ctx, h.path, args...)
 	cmd.Dir = job.Workspace
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + job.Scratch, "TMPDIR=" + job.Scratch, "LC_ALL=C"}
 	if proxyURL != "" {

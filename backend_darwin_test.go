@@ -192,7 +192,7 @@ func TestSeatbeltProxySetupFailure(t *testing.T) {
 	proxy := newEgressProxy(t.Context(), []string{"example.com:443"})
 	proxy.close()
 	job := invocation{Workspace: t.TempDir(), Scratch: t.TempDir(), Profile: Profile{Program: "/usr/bin/true"}, Proxy: proxy}
-	got, err := runSeatbelt(t.Context(), job, io.Discard, io.Discard)
+	got, err := defaultSeatbeltHost().run(t.Context(), job, io.Discard, io.Discard)
 	if got != -1 || !errors.Is(err, net.ErrClosed) {
 		t.Fatalf("exit=%d err=%v", got, err)
 	}
@@ -341,5 +341,64 @@ int main(void) {
 		if err != nil || res.ExitCode != tc.exit {
 			t.Errorf("%s: exit=%d want=%d err=%v stderr=%q", tc.profile, res.ExitCode, tc.exit, err, diag.String())
 		}
+	}
+}
+
+func TestSeatbeltHostFailures(t *testing.T) {
+	h := defaultSeatbeltHost()
+	dir := t.TempDir()
+	job := invocation{Workspace: dir, Scratch: t.TempDir(), Profile: Profile{Program: "/bin/sh", Args: []string{"-c", "exit 0"}}}
+	run := func(h seatbeltHost, job invocation) error {
+		t.Helper()
+		code, err := h.run(t.Context(), job, io.Discard, io.Discard)
+		if code != -1 || err == nil {
+			t.Fatalf("code=%d err=%v", code, err)
+		}
+		return err
+	}
+	h.path = filepath.Join(dir, "absent")
+	if _, err := h.backend(Limits{}); err == nil {
+		t.Fatal("missing Seatbelt accepted")
+	}
+	run(h, job) // launcher cannot start
+	h.path = "/usr/bin/false"
+	if err := run(h, job); !strings.Contains(err.Error(), "could not launch") {
+		t.Fatal(err)
+	}
+	h = defaultSeatbeltHost()
+	job.Scratch = filepath.Join(dir, "missing")
+	run(h, job)
+	job.Scratch = t.TempDir()
+	h.stat = func(string) (os.FileInfo, error) { return nil, os.ErrNotExist }
+	if err := run(h, job); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	h = defaultSeatbeltHost()
+	h.pipe = func() (*os.File, *os.File, error) { return nil, nil, syscall.EMFILE }
+	if err := run(h, job); !errors.Is(err, syscall.EMFILE) {
+		t.Fatal(err)
+	}
+	h = defaultSeatbeltHost()
+	h.listen = func(context.Context, string, string) (net.Listener, error) { return nil, syscall.EADDRNOTAVAIL }
+	job.Proxy = newEgressProxy(t.Context(), nil)
+	defer job.Proxy.close()
+	if err := run(h, job); !errors.Is(err, syscall.EADDRNOTAVAIL) {
+		t.Fatal(err)
+	}
+}
+
+type refusedOutput struct{}
+
+func (refusedOutput) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }
+
+func TestSeatbeltWaitAndOutput(t *testing.T) {
+	h := defaultSeatbeltHost()
+	job := invocation{Workspace: t.TempDir(), Scratch: t.TempDir(), Profile: Profile{Program: "/bin/sh", Args: []string{"-c", "printf output"}}}
+	if code, err := h.run(t.Context(), job, refusedOutput{}, io.Discard); code != -1 || !errors.Is(err, io.ErrClosedPipe) {
+		t.Fatal(code, err)
+	}
+	job.Profile.Args = []string{"-c", "sleep 3 & exit 0"}
+	if code, err := h.run(t.Context(), job, io.Discard, io.Discard); code != 0 || err != nil {
+		t.Fatal(code, err)
 	}
 }
