@@ -183,6 +183,24 @@ HTTP API 使用相同的 profile。调用方只需传 `{"profile":"download"}`�
 3. 普通 HTTP 按请求目的地转发，HTTPS 使用 CONNECT，由客户端校验服务器证书。连接授权粒度是主机和端口，CONNECT 可以向获准端点传输任意 TCP 数据。路径、HTTP 方法和 TLS 隧道里的内容由目标服务控制。跟随跨站重定向时，下一个目的地也要有授权。
 4. 使用支持 HTTP 代理的客户端。部分客户端会自动直连回环地址，示例用 `curl --noproxy ''` 强制走代理。客户端若依赖系统钥匙串，可以改用显式 PEM CA 文件，并通过 `Profile.ReadOnly` 授权读取。当前接口支持出站代理访问，入站服务发布和通用 UDP 不在支持范围内。
 
+### 通过脚本接口配置网络与工作卷
+
+在服务启动时创建一个供请求共享的执行器。以下配置只允许 Python 通过代理访问一个 HTTPS 端点，Shell 保持离线，项目安装从部署方准备的 wheelhouse 读取依赖。工作卷的父目录须预先创建、归服务账户所有，其他账户不可写。卷的磁盘配额由部署方配置。
+
+```go
+engine, err := script.New(script.Config{
+    BaseDir:       workspaceVolume,
+    MaxConcurrent: 1,
+    MaxQueued:     2,
+    Network: map[string]sandbox.NetworkPolicy{
+        "python": {Allow: []string{"api.example.com:443"}},
+    },
+    Python: script.PythonConfig{Builtins: true, Wheelhouse: wheelhouse},
+})
+```
+
+容器上线前可以执行 `engine.Check(ctx, "python")`。每个任务使用 `engine.Run` 或 `engine.NewSession`；服务退出时调用 `engine.Close()` 并检查清理结果。[脚本配置、完整错误处理与就绪检查](examples/service/runscript/README.md)
+
 ## 在小容器内执行 Go 测试
 
 服务端确定受信的工具链路径，例如用 `runtime.GOROOT()` 取得当前服务的工具链目录，或在部署配置中指定它。以下 profile 对包的构建并行度和测试并行度都设为 1：
@@ -211,6 +229,8 @@ goTest := sandbox.Profile{
 | MaxOutputBytes | 1 MiB | 两路输出共享额度，超限时继续排空并设置 Result.Truncated |
 | Limits | 未设置 | 可在 Linux 请求 MemoryBytes、CPUPercent 和 PIDs 硬上限 |
 
+`Result.QueueDuration` 记录这次调用在执行队列里的实际等待时间，项目依赖安装与运行脚本的等待时间相加。用 `errors.Is` 区分 `ErrQueueFull`（执行队列已满）、`ErrSessionCapacity`（工作区名额已满）和 `ErrSessionBusy`（当前会话有操作在进行）。三个错误都匹配 `ErrBusy`。
+
 用 `errors.Is` 区分 `ErrBusy`、`ErrClosed`、`context.Canceled` 和 `context.DeadlineExceeded`。进程退出后读取 `Result.ExitCode`，启动或后端故障通过 `error` 返回。两个输出 writer 的写入会串行执行，调用方应使用能及时返回的 writer。
 
 同一 runner 的并发额度覆盖所有使用它的 goroutine。容器里有多个业务进程时，应在部署层计算总额度。Linux 上 100 个 CPU 百分点表示一核；从单并发开始，再根据代表性任务的 CPU 和峰值内存调整。工作区及临时文件使用宿主磁盘，磁盘容量由部署侧的卷配额控制。
@@ -226,9 +246,42 @@ goTest := sandbox.Profile{
 
 ## 验证
 
+快速运行两个模块的测试和静态检查：
+
 ```sh
-go test -race ./...
-go vet ./...
+go test -race ./... && go vet ./...
+(cd examples/service && go test -race ./... && go vet ./...)
 ```
 
-Linux 完整测试需要 `nsjail`、`sandbox-net`、`/usr/bin/curl` 和允许创建命名空间的测试进程。需要验证 cgroup 硬配额时，把 `SANDBOX_TEST_CGROUP_ROOT` 指向专用于测试的 cgroup v2 委派目录。
+完整门禁在相同版本的源码上分别从 macOS 和 Linux 采集。两台机器各运行一条采集命令，把生成的两个 JSON 放在同一台机器，再运行检查。GitHub Actions 对每次推送和拉取请求执行同样的检查。[工作流](.github/workflows/coverage.yml)
+
+```sh
+# macOS
+python3 tools/coverage_gate.py collect --race darwin.json
+# Linux
+python3 tools/coverage_gate.py collect --race linux.json
+# 收齐两份报告后
+python3 tools/coverage_gate.py check darwin.json linux.json
+```
+
+门禁核算两个模块在 Linux 与 macOS 构建中所有被 Go 插桩的生产语句。共享语句按源码位置计一次，平台文件分别计入；每条语句至少实际执行一次才通过。测试、命令行启动、非零退出及子进程故障测试的原始计数均参与汇总。有遗漏时输出文件、源码位置和语句数。测试覆盖率描述已执行的代码范围，功能行为由断言验证。
+
+Linux 验证使用 Go 1.26.3、nsjail 3.4、静态编译的 `sandbox-net`、`curl`、带 pip 的 Python 及 strace。隔离测试需要在允许创建命名空间的 Linux 环境运行；专用 cgroup v2 委派目录通过 `SANDBOX_TEST_CGROUP_ROOT` 指定。存储故障用例在独立测试进程中运行，需要具备跟踪其系统调用的权限。macOS 需要 Seatbelt、Xcode 或命令行工具提供的 Python 与 clang。
+
+### 两核 Linux 的 Python 依赖开销
+
+在 Ubuntu arm64 虚拟机上通过 CPU 亲和性限定两个逻辑核，执行器并发数为 1。三个基准使用相同的 `tabulate 0.9.0` 和同一条导入语句，各运行 7 次。每组独立启动测试进程。
+
+| 模式 | 单次耗时中位数 | 子进程最大 RSS |
+|---|---:|---:|
+| 内置 wheel，独立工作区 | 79 ms | 16 MiB |
+| 新会话离线 pip 安装并运行 | 598 ms | 41 MiB |
+| 复用已安装的会话 | 72 ms | 41 MiB |
+
+内存读数为整组测试的子进程高水位，复用组也包含首次 pip 安装。它不代表整台容器的总内存。常用包可选内置库或部署时预装；同一任务多次使用项目依赖时，共享会话可省去重复安装。基准命令在仓库根目录运行，按部署环境准备与离线测试相同的 pip。
+
+```sh
+for mode in builtin fresh session; do
+  go test ./script -run '^$' -bench "^BenchmarkDependency$/^${mode}$" -benchtime=7x
+done
+```
