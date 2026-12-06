@@ -18,10 +18,9 @@ var (
 	ErrFileTooLarge = errors.New("session file exceeds the transfer limit")
 )
 
-// WriteFile stores a regular file relative to the workspace and creates missing
-// parent directories. A failed transfer leaves any previous destination intact
-// and reports zero committed bytes. The caller owns src and must arrange for
-// blocked reads to return on cancellation.
+// WriteFile 将 src 的内容写入工作区相对路径指定的普通文件，按需创建父目录。
+// 传输失败时保留原有目标文件，返回的已提交字节数为零。
+// 调用方负责管理 src，并须确保取消操作时阻塞的读取能够返回。
 func (s *Session) WriteFile(ctx context.Context, name string, src io.Reader) (int64, error) {
 	ctx, done, err := s.begin(ctx)
 	if err != nil {
@@ -58,9 +57,8 @@ func (s *Session) WriteFile(ctx context.Context, name string, src io.Reader) (in
 	return n, nil
 }
 
-// ReadFile copies a regular file to dst and reports the number of bytes
-// written. The caller owns dst and must arrange for blocked writes to return
-// on cancellation.
+// ReadFile 将工作区中的普通文件复制到 dst，返回写入的字节数。
+// 调用方负责管理 dst，并须确保取消操作时阻塞的写入能够返回。
 func (s *Session) ReadFile(ctx context.Context, name string, dst io.Writer) (int64, error) {
 	ctx, done, err := s.begin(ctx)
 	if err != nil {

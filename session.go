@@ -11,18 +11,18 @@ import (
 	"time"
 )
 
-// ErrNotFound means there is no live session with this ID in this manager.
+// ErrNotFound 表示当前 Manager 找不到该 ID 对应的有效会话。
 var ErrNotFound = errors.New("sandbox session was not found")
 
-// ManagerOptions bounds live workspaces independently of the runner's process limits.
+// ManagerOptions 指定会话工作区的限制，独立于 Runner 的进程限制。
 type ManagerOptions struct {
-	BaseDir      string        // Existing, trusted absolute parent. Empty uses the OS temporary directory.
-	MaxSessions  int           // Default 8. An idle session occupies one slot.
-	MaxLifetime  time.Duration // Absolute lifetime from creation. Default 15 minutes.
-	MaxFileBytes int64         // Per transfer. Default 8 MiB. Deployments provide filesystem quotas.
+	BaseDir      string        // 已存在的受信父目录，须使用绝对路径。留空时使用系统临时目录。
+	MaxSessions  int           // 会话数上限，默认为 8。空闲会话也占用一个名额。
+	MaxLifetime  time.Duration // 自会话创建起计算的最长存续时间，默认为 15 分钟。
+	MaxFileBytes int64         // 单次文件传输的字节数上限，默认为 8 MiB。文件系统配额由部署方设置。
 }
 
-// Manager owns ephemeral workspaces and borrows the caller's Runner.
+// Manager 管理临时工作区，借用由调用方负责关闭的 Runner。
 type Manager struct {
 	runner   *Runner
 	opts     ManagerOptions
@@ -33,8 +33,8 @@ type Manager struct {
 	closing  sync.Mutex
 }
 
-// NewManager creates a private instance directory under BaseDir. Call Close
-// before closing the shared Runner. One manager can serve concurrent callers.
+// NewManager 在 BaseDir 下创建实例专属的私有目录。同一个 Manager 可供多个调用方并发使用。
+// 请先关闭 Manager，再关闭共享的 Runner。
 func NewManager(r *Runner, opts ManagerOptions) (*Manager, error) {
 	if r == nil || opts.MaxSessions < 0 || opts.MaxLifetime < 0 || opts.MaxFileBytes < 0 {
 		return nil, errors.New("invalid sandbox manager configuration")
@@ -61,7 +61,7 @@ func NewManager(r *Runner, opts ManagerOptions) (*Manager, error) {
 	return &Manager{runner: r, opts: opts, storage: storage, sessions: make(map[string]*Session)}, nil
 }
 
-// Create returns a private empty workspace with a fresh identity and filesystem.
+// Create 创建会话，为其分配新的 ID 和私有的空工作区。
 func (m *Manager) Create(ctx context.Context) (*Session, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -86,7 +86,7 @@ func (m *Manager) Create(ctx context.Context) (*Session, error) {
 	return s, nil
 }
 
-// Lookup identifies a live session. IDs are scoped to this manager.
+// Lookup 按 ID 查找有效会话。ID 只在创建该会话的 Manager 中有效。
 func (m *Manager) Lookup(id string) (*Session, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -100,8 +100,8 @@ func (m *Manager) Lookup(id string) (*Session, error) {
 	return s, nil
 }
 
-// Close cancels all sessions before waiting for their operations and removing
-// the instance directory. It can be retried after a filesystem cleanup error.
+// Close 取消所有会话，等待进行中的操作结束，然后删除实例目录。
+// 清理文件失败时，可再次调用 Close。
 func (m *Manager) Close() error {
 	m.closing.Lock()
 	defer m.closing.Unlock()
@@ -123,8 +123,8 @@ func (m *Manager) Close() error {
 	return m.storage.close()
 }
 
-// Session retains workspace files across commands. At most one operation
-// executes at once per session. The shared runner also applies global limits.
+// Session 在多次命令执行之间保留工作区文件。同一会话每次只能执行一个操作。
+// 共享 Runner 的全局限制同样适用。
 type Session struct {
 	manager      *Manager
 	id, path     string
@@ -142,7 +142,7 @@ type Session struct {
 func (s *Session) ID() string           { return s.id }
 func (s *Session) ExpiresAt() time.Time { return s.expires }
 
-// Done closes when expiry, session close or manager shutdown begins.
+// Done 返回一个通道。会话到期、会话开始关闭或 Manager 开始关闭时，该通道随之关闭。
 func (s *Session) Done() <-chan struct{} { return s.ctx.Done() }
 
 // begin also serializes host-side transfers with untrusted command execution.
@@ -171,7 +171,7 @@ func (s *Session) begin(ctx context.Context) (context.Context, func(), error) {
 	}, nil
 }
 
-// Run uses the same profiles, limits and global admission queue as Runner.Run.
+// Run 在会话工作区中执行命令，与 Runner.Run 共用执行配置、资源限制和全局等待队列。
 func (s *Session) Run(ctx context.Context, profile string, args []string, streams Streams) (Result, error) {
 	op, end, err := s.begin(ctx)
 	if err != nil {
@@ -185,8 +185,8 @@ func (s *Session) Run(ctx context.Context, profile string, args []string, stream
 	return result, err
 }
 
-// Close cancels the active operation, waits for its cleanup, and removes only
-// this session's workspace. Failure to remove files keeps the slot reserved.
+// Close 取消当前操作，等待其清理完毕，然后删除本会话的工作区。
+// 文件删除失败时，该会话仍占用一个名额。
 func (s *Session) Close() error {
 	s.closing.Lock()
 	defer s.closing.Unlock()

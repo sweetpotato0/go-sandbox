@@ -1,4 +1,4 @@
-// Package sandbox runs configured commands in an isolated child process.
+// Package sandbox 在隔离的子进程中执行预先配置的命令。
 package sandbox
 
 import (
@@ -21,35 +21,34 @@ var (
 	ErrUnsupportedLimit = errors.New("sandbox resource limit is unsupported")
 )
 
-// Profile fixes the program, arguments and extra read-only paths for a task.
-// Paths and the program must be absolute. Only trusted service configuration
-// should supply profiles. Changes in the workspace are visible to its owner.
+// Profile 由服务的受信配置提供，指定任务的可执行文件、固定参数和额外的只读路径。
+// 可执行文件和只读路径均须使用绝对路径。工作区所有者可以看到任务对文件的修改。
 type Profile struct {
 	Program   string
 	Args      []string
 	ReadOnly  []string
-	Network   NetworkPolicy // Outbound host:port grants; empty keeps network access disabled.
-	AllowArgs bool          // Allow the caller to append literal argv entries after Args.
+	Network   NetworkPolicy // 允许出站访问的主机和端口。列表为空时禁用网络。
+	AllowArgs bool          // 允许调用方在 Args 后追加参数，每个字符串作为一个独立参数传入。
 }
 
-// Limits are optional hard limits for each task. Zero leaves a limit unset.
+// Limits 指定单个任务的资源硬上限。字段为零表示不设置该项上限。
 type Limits struct {
 	MemoryBytes int64
-	CPUPercent  int // 100 means one CPU.
+	CPUPercent  int // 100 表示一个 CPU 的算力。
 	PIDs        int
 }
 
 type Config struct {
 	Profiles       map[string]Profile
-	MaxConcurrent  int           // Default 1.
-	MaxQueued      int           // Default 4. Use -1 to decline work immediately when busy.
-	MaxDuration    time.Duration // Default two minutes, starting when admitted.
-	MaxOutputBytes int64         // Shared by stdout and stderr, default one MiB.
+	MaxConcurrent  int           // 同时执行的任务数上限，默认为 1。
+	MaxQueued      int           // 等待队列容量，默认为 4。设为 -1 时，并发名额用尽即拒绝新任务。
+	MaxDuration    time.Duration // 从任务获得执行名额时开始计时，默认上限为 2 分钟。
+	MaxOutputBytes int64         // 标准输出和标准错误共用的字节数上限，默认为 1 MiB。
 	Limits         Limits
 }
 
 type Request struct {
-	Workspace string // Existing absolute directory the caller has authorized.
+	Workspace string // 调用方已授权的现有目录，须使用绝对路径。
 	Profile   string
 	Args      []string
 }
@@ -81,7 +80,7 @@ type waiter struct {
 	admitted bool
 }
 
-// New prepares a reusable runner. Services normally share one instance.
+// New 创建可复用的 Runner。同一服务通常在请求之间共享一个实例。
 func New(config Config) (*Runner, error) {
 	return newRunner(config, nil)
 }
@@ -141,9 +140,9 @@ func newRunner(config Config, run backend) (*Runner, error) {
 	return &Runner{config: config, exec: run, root: root, stop: stop}, nil
 }
 
-// Run waits for capacity, then starts the fixed command in the caller's workspace.
-// A nonzero program exit is returned in Result. A canceled context or failure to
-// establish isolation is an error. Stream writers must return promptly.
+// Run 等待执行名额，然后在调用方的工作区中启动预先配置的命令。
+// 程序的非零退出码通过 Result 返回。上下文取消或建立隔离环境失败时返回错误。
+// 调用方提供的输出流须能及时完成写入。
 func (r *Runner) Run(ctx context.Context, req Request, streams Streams) (result Result, err error) {
 	result.ExitCode = -1
 	p, ok := r.config.Profiles[req.Profile]
@@ -266,7 +265,7 @@ func (r *Runner) release() {
 	r.mu.Unlock()
 }
 
-// Close cancels queued and active calls and waits for admitted tasks to finish.
+// Close 取消排队和执行中的调用，并等待已获得执行名额的任务结束。
 func (r *Runner) Close() {
 	r.mu.Lock()
 	r.stop(ErrClosed)

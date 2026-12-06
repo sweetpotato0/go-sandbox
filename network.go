@@ -19,10 +19,9 @@ import (
 	"time"
 )
 
-// NetworkPolicy grants outbound traffic through an HTTP forward proxy. Each
-// entry names an exact host and TCP port. An empty list keeps the command offline.
-// A CONNECT tunnel carries arbitrary bytes to that destination. DNS is resolved
-// by the host, including private service addresses when explicitly authorized.
+// NetworkPolicy 控制命令可通过 HTTP 正向代理访问的目标。每条授权指定确切的主机和 TCP 端口。
+// 授权列表为空时，命令离线运行。CONNECT 隧道可向获准的目标传输任意字节。
+// 宿主机负责 DNS 解析，因此显式授权的主机名也可以解析到内网服务地址。
 type NetworkPolicy struct {
 	Allow []string
 }
