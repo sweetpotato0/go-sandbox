@@ -1,13 +1,15 @@
-# Outbound HTTP and HTTPS by profile
+# 按命令配置授权出站 HTTP 和 HTTPS
 
-An operator can grant exact destination host:port pairs to a command profile. The empty policy stays offline. Proxy-aware commands can fetch HTTP data or tunnel TLS through CONNECT. The host proxy checks every destination and dials only the permitted authority. Network policy belongs to the Runner profiles, shared by jobs and sessions; clients cannot expand it. Requests to explicitly authorized IPs and private service names are allowed.
+管理员可以在命令配置（profile）中按目标主机和 TCP 端口精确授权。网络策略为空时，命令离线运行。支持代理的命令可以发起 HTTP 请求，也可以通过 CONNECT 隧道建立 TLS 连接。宿主机代理逐一检查目标，仅连接获准的主机和端口。网络策略属于 Runner 的 profile，任务和会话共用这些配置。客户端不能扩大授权范围。明确授权的 IP 地址和私有服务名称都可以作为目标。
 
-Each connected command has a short-lived proxy and bounded concurrent connections. macOS Seatbelt permits connections to that proxy alone. Linux keeps its isolated network namespace; a small trusted launcher makes a listener on jail loopback available to the host proxy, without connecting the workload to the host network. Configuration or isolation failures must stop execution. Verify actual transfers, denials, cancellation, HTTP and library entry points, and publish runnable examples including a deterministic local fixture.
+每条获准联网的命令使用自己的短期代理，并限制并发连接数。macOS Seatbelt 仅允许命令连接该代理。Linux 保留隔离的网络命名空间，使用一个小型受信任启动器，将沙箱回环地址上的监听套接字交给宿主机代理。工作负载保持在自己的网络命名空间内。若配置或隔离失败，必须停止执行。验证应涵盖实际传输、访问拒绝、取消，以及 HTTP 和库两个入口。提供可运行的示例，其中包括能够稳定复现结果的本地测试服务器。
 
-## Outcome
+<a id="outcome"></a>
 
-Go services can grant exact HTTP or CONNECT destinations through `Profile.Network.Allow`. The optional daemon uses the same policy for synchronous sessions and asynchronous jobs. Each connected command has separate proxy credentials and a limit of 16 simultaneous client connections. The proxy preserves HTTP streams, checks each new destination, and closes connections on cancellation. Host DNS search behavior is preserved, including absolute names with a trailing dot.
+## 实现与验证结果
 
-On macOS, the online Seatbelt policy permits a single process to use its assigned proxy port. The process can replace itself with exec. New child processes are denied so the port grant ends with the tracked process. Linux keeps a private network namespace and uses the statically linked sandbox-net helper to pass its loopback listener to the host. Online Linux commands may start child processes. The offline default works without the helper.
+Go 服务通过 `Profile.Network.Allow` 授权具体的 HTTP 或 CONNECT 目标。可选的守护进程对同步会话和异步任务使用同一策略。每条获准联网的命令持有独立的代理凭据，最多允许 16 个并发客户端连接。代理按流转发 HTTP 数据，逐一检查新目标，并在取消时关闭连接。域名解析保留宿主机的 DNS 搜索行为，包括以点结尾的绝对域名。
 
-Ran the five importing-service examples (local GET, POST, denied destination, public HTTPS GET and download to the workspace) on macOS arm64 and Ubuntu arm64. Verified origin request counts, TLS verification, cancellation and both HTTP APIs using native sandboxes. macOS race tests covered 91.5% of root package statements. Linux root package coverage was 91.5% across namespace-capable and unprivileged permission tests. The HTTP adapter covered 91.1% on both systems. Verified a Linux amd64 cross-build and ran go vet on macOS and Linux targets. Linux production containers still need compatible namespace and cgroup permissions.
+在 macOS 上，允许联网的 Seatbelt 策略只授权单个进程使用分配给它的代理端口。该进程可以通过 `exec` 替换自身。策略禁止创建子进程，确保受跟踪进程结束时，端口授权随之失效。Linux 保留私有网络命名空间，使用静态链接的 `sandbox-net` 辅助程序将回环监听套接字交给宿主机。Linux 上获准联网的命令可以创建子进程。默认离线模式无须此辅助程序。
+
+在 macOS arm64 和 Ubuntu arm64 上运行了独立 Go 服务的五个示例，包括本地 GET、本地 POST、拒绝未授权目标、公网 HTTPS GET，以及将下载内容保存到工作区。使用原生沙箱核对了源站收到的请求数、TLS 证书验证、取消操作和两个 HTTP API。macOS 竞态检测测试覆盖根包 91.5% 的语句。Linux 的根包测试覆盖率为 91.5%，涵盖具备命名空间权限和非特权环境下的权限测试。HTTP 适配器在两个系统上的语句覆盖率均为 91.1%。已验证 Linux amd64 交叉构建，并对 macOS 和 Linux 目标运行了 `go vet`。部署到 Linux 生产容器时，仍需配置相应的命名空间和 cgroup 权限。

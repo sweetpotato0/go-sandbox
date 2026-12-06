@@ -1,15 +1,17 @@
-# Managed sandbox sessions
+# 托管沙箱会话
 
-A Go service can create a bounded, ephemeral sandbox with its own empty private workspace. A session accepts input files, runs several configured programs against the same files, and returns selected regular files. The optional HTTP service exposes the same session implementation and keeps its existing jobs API. Sessions keep filesystem state across commands; each command has its own process, scratch, deadline and resource policy.
+Go 服务可以创建具有资源限制的临时沙箱，每个沙箱拥有新的空白私有工作区。会话可以接收输入文件，让多个已配置的程序依次处理同一批文件，并返回指定的普通文件。可选的 HTTP 服务复用同一套会话实现，并继续提供现有任务 API。同一会话的命令共享文件系统状态，每条命令各自使用独立进程、临时目录、执行期限和资源策略。
 
-A Manager wraps a shared Runner. A bounded number of sessions can be open, with an absolute lifetime. Close, expiry and manager shutdown cancel active commands, wait for in-flight operations, then remove the private workspace. Calls that overlap within one session return ErrBusy. Each transfer has a byte limit, and uploads replace their destination only after successful complete transfer. Paths are relative to the workspace; both endpoints enforce file type and path confinement. Files created by commands count against the host's volume quota. Each session's lifetime fits within its owning process. A retained base directory must be private to the service, and crash cleanup semantics must be documented.
+`Manager` 封装共享的 `Runner`。同时打开的会话数设有上限，每个会话都有固定的到期时间。关闭会话、会话到期或管理器关闭时，先取消正在执行的命令，等待在途操作完成，再删除私有工作区。同一会话内重叠发起的调用返回 `ErrBusy`。每次传输都有字节上限，上传成功且完整结束后才替换目标文件。文件路径相对于工作区，上传和下载都必须检查文件类型，确保访问限定在工作区内。命令创建的文件计入宿主机卷配额。会话的有效期限定在所属进程内。若使用持久保留的基目录，该目录须由服务独占，并须记录崩溃后的清理方式。
 
-Verify the full create, upload, execute twice, read, destroy sequence through an external module and the HTTP entry point, refusal cases and concurrency with the race detector, and platform builds/execution where available. Preserve the existing Runner and job APIs.
+通过外部 Go 模块和 HTTP 入口验证完整流程，包括创建会话、上传文件、执行两次、读取结果和销毁会话。验证拒绝场景，使用竞态检测器验证并发行为，并在可用的平台上完成构建和执行验证。保留现有 Runner 和任务 API。
 
-## Outcome
+<a id="outcome"></a>
 
-The public Manager and Session API and the bearer-authenticated HTTP adapter support create, bounded regular file transfers, repeated execution, lookup, expiry and destruction. The external example uses its own Go module and imports the shared implementation. Manager shutdown leaves the borrowed Runner available to its owner.
+## 实现与验证结果
 
-With a configured private base directory, a subsequent manager recovers marked, unlocked workspaces after a crash; live managers retain their workspaces. The default temporary-directory mode relies on host cleanup after forced process termination. Normal cleanup handles read-only build directories. File transfer limits apply per file, and deployment storage quotas bound aggregate workspace bytes.
+公开的 `Manager` 和 `Session` API，以及使用 Bearer 令牌认证的 HTTP 适配器，均支持创建会话、限量传输普通文件、多次执行命令、查找会话、到期回收和销毁。外部示例通过自己的 Go 模块引入共享实现。管理器关闭后，调用方仍可继续使用借给管理器的 Runner。
 
-Verified native library and HTTP tests and the external example on macOS arm64 with Seatbelt and Ubuntu Linux arm64 with nsjail. Linux verification used a namespace-capable test process inside a VM. The native macOS race run covered 90.6% of library statements and 91.1% of HTTP statements. Cross-built linux/amd64; vet passed for macOS and linux/amd64. The target application's production container policy remains deployment-specific.
+配置私有基目录后，后续启动的管理器会回收崩溃实例留下的、带标记且已解锁的工作区。存活的管理器保留各自的工作区。默认使用系统临时目录时，强制结束进程后的残留文件由宿主机清理。正常清理也能处理只读的构建目录。传输限制按文件计算，工作区占用的总字节数由部署环境的存储配额限制。
+
+在使用 Seatbelt 的 macOS arm64 和使用 nsjail 的 Ubuntu Linux arm64 上，验证了原生库测试、HTTP 测试和外部示例。Linux 验证在虚拟机内使用具备命名空间权限的测试进程完成。macOS 原生竞态检测测试的语句覆盖率为库 90.6%、HTTP 适配器 91.1%。已交叉构建 linux/amd64，macOS 和 linux/amd64 的 `go vet` 检查均通过。目标应用的生产容器策略取决于部署环境。

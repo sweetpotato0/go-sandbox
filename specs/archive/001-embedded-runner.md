@@ -1,15 +1,17 @@
-# Embedded command execution
+# 嵌入式命令执行
 
-A service creates one Runner and calls Run with an authorized existing workspace, an operator-defined command profile, a context, and output writers. Concurrent calls share a bounded FIFO queue. Defaults allow one active job, four waiting, two minutes and one mebibyte combined output. Cancelling or closing must wake waiting callers. A task timeout starts on admission. The caller context also covers queue time. Close rejects fresh work and cancels and waits for active work.
+服务创建一个 `Runner`，调用 `Run` 时传入已获授权且已存在的工作区、管理员定义的命令配置（profile）、上下文和输出写入器。并发调用共用一个有容量上限的先进先出队列。默认最多同时执行 1 个任务，另有 4 个排队名额。每个任务的执行时限为 2 分钟，两路输出合计上限为 1 MiB。取消或关闭时必须唤醒等待的调用方。任务从获准执行时开始计时，调用方的上下文也覆盖排队时间。`Close` 拒绝新任务，取消正在执行的任务，并等待其结束。
 
-Processes have an explicit environment and use private scratch plus the caller's workspace. A profile fixes an absolute program, its arguments and allowed read paths. Sandboxes have no outbound network. Platform isolation is mandatory, failure is reported. The Linux implementation uses nsjail with namespaces and optional cgroup v2 quotas; macOS uses Seatbelt. Strict resource limits unsupported by a platform fail at construction. Output excess is drained and marked truncated. Command exit codes are returned as results and infrastructure errors as errors.
+进程使用显式设置的环境变量、私有临时目录和调用方的工作区。每个 profile 固定可执行文件的绝对路径、参数以及允许读取的路径。沙箱禁止出站网络访问。必须启用平台隔离，建立隔离失败时返回错误。Linux 使用 nsjail 和命名空间，可选用 cgroup v2 配额。macOS 使用 Seatbelt。若平台不支持所要求的严格资源限制，构造 Runner 时返回错误。输出超过上限后，Runner 继续读取并丢弃多余内容，将结果标记为已截断。命令退出码通过结果返回，基础设施故障通过错误返回。
 
-An optional HTTP adapter runs the same Runner, authorizes requests and resolves workspace IDs from server configuration. The local module must also be usable by a separate Go service with no server or database. Verify shared runner behavior and native command execution, record which platforms were exercised.
+可选的 HTTP 适配器使用同一个 Runner，对请求做授权检查，并根据服务端配置将工作区 ID 解析为路径。独立的 Go 服务也能直接引入本模块，无须运行 HTTP 服务或数据库。需要验证共享 Runner 的行为和原生命令执行，并记录实际验证的平台。
 
-## Outcome
+<a id="outcome"></a>
 
-Implemented the shared Go library, both native backends, an independent importing service example and the asynchronous HTTP adapter. Direct callers can append literal arguments to an explicitly opted-in profile. Workspaces are passed through by the caller and retained. Scratch directories are private and removed after each run.
+## 实现与验证结果
 
-The importing service and HTTP job lifecycle ran on macOS and Linux arm64. macOS tests covered permission refusals, network isolation and process-group cancellation. The Linux suite ran with nsjail 3.4 on an Ubuntu arm64 VM, with permission to create user namespaces and a transient delegated cgroup. It checked filesystem isolation, socket denials, cancellation and actual CPU, memory and PID controller settings. Linux amd64 was cross-compiled. The target production container's namespace and cgroup configuration remains deployment-specific.
+已实现共享 Go 库、两个原生后端、独立引入该库的服务示例，以及异步 HTTP 适配器。对于显式允许附加参数的 profile，直接调用方可以逐项追加按字面传递的参数。工作区由调用方提供，执行后保留。每次运行使用独立的私有临时目录，运行结束后删除。
 
-The macOS race-enabled run covered 92.0% of root package statements and 91.9% of HTTP adapter statements. A separate offline Go test compiled and passed inside Seatbelt with one Go worker. Package vet checks passed for macOS and linux/amd64.
+在 macOS 和 Linux arm64 上运行了引入该库的服务示例，并验证了 HTTP 任务的完整生命周期。macOS 测试覆盖权限拒绝、网络隔离和进程组取消。Linux 测试使用 Ubuntu arm64 虚拟机和 nsjail 3.4，测试进程获准创建用户命名空间，并使用临时委派的 cgroup。测试检查了文件系统隔离、套接字访问拒绝、取消操作，以及 CPU、内存和 PID 控制器的实际设置。Linux amd64 通过交叉编译验证。目标生产容器中的命名空间和 cgroup 配置取决于部署环境。
+
+macOS 上启用竞态检测的测试覆盖了根包 92.0% 的语句和 HTTP 适配器 91.9% 的语句。一项独立的离线 Go 测试在 Seatbelt 内使用单个 Go 工作进程完成编译并通过。macOS 和 linux/amd64 目标的 `go vet` 检查均已通过。
