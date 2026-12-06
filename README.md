@@ -39,6 +39,24 @@ result, err := runner.Run(ctx,
 
 `Workspace` 是服务已经授权的绝对目录。子进程在此处工作，写入直接保留。分配独立的工作目录可隔离不同任务的文件。宿主应控制这些目录的父目录、工具链和配置。程序从固定 profile 中选择。若 profile 设置 `AllowArgs: true`，调用方可以通过 `Request.Args` 追加逐项传递的参数。对 shell、解释器和编译工具开放参数也会允许执行它们支持的代码。工具链依赖可在 `Profile.ReadOnly` 中显式授权。
 
+## 在小容器内执行 Go 测试
+
+服务端确定受信的工具链路径，例如用 `runtime.GOROOT()` 取得当前服务的工具链目录，或在部署配置中指定它。以下 profile 对包的构建并行度和测试并行度都设为 1：
+
+```go
+goTest := sandbox.Profile{
+    Program: "/usr/bin/env",
+    Args: []string{
+        "GOMAXPROCS=1", "GOPROXY=off", "GOSUMDB=off",
+        "GOTOOLCHAIN=local", "CGO_ENABLED=0", "GOROOT=" + goRoot,
+        filepath.Join(goRoot, "bin", "go"), "test", "-p=1", "-parallel=1", "./...",
+    },
+    ReadOnly: []string{goRoot},
+}
+```
+
+新任务的默认缓存随私有临时目录一起回收。带有外部依赖的项目需要提前 vendor 依赖，或配置一个显式授权的只读依赖缓存。
+
 ## 资源和错误
 
 | 配置 | 默认值 | 行为 |
