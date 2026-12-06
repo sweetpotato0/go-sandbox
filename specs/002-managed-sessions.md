@@ -1,0 +1,7 @@
+# Managed sandbox sessions
+
+A Go service can create a bounded, ephemeral sandbox with its own empty private workspace. A session accepts input files, runs several configured programs against the same files, and returns selected regular files. The optional HTTP service exposes the same session implementation and keeps its existing jobs API. Sessions keep filesystem state across commands; each command has its own process, scratch, deadline and resource policy.
+
+A Manager wraps a shared Runner. A bounded number of sessions can be open, with an absolute lifetime. Close, expiry and manager shutdown cancel active commands, wait for in-flight operations, then remove the private workspace. Calls that overlap within one session return ErrBusy. Each transfer has a byte limit, and uploads replace their destination only after successful complete transfer. Paths are relative to the workspace; both endpoints enforce file type and path confinement. Files created by commands count against the host's volume quota. Each session's lifetime fits within its owning process. A retained base directory must be private to the service, and crash cleanup semantics must be documented.
+
+Verify the full create, upload, execute twice, read, destroy sequence through an external module and the HTTP entry point, refusal cases and concurrency with the race detector, and platform builds/execution where available. Preserve the existing Runner and job APIs.
