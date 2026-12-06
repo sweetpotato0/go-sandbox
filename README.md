@@ -39,6 +39,39 @@ result, err := runner.Run(ctx,
 
 `Workspace` 是服务已经授权的绝对目录。子进程在此处工作，写入直接保留。分配独立的工作目录可隔离不同任务的文件。宿主应控制这些目录的父目录、工具链和配置。程序从固定 profile 中选择。若 profile 设置 `AllowArgs: true`，调用方可以通过 `Request.Args` 追加逐项传递的参数。对 shell、解释器和编译工具开放参数也会允许执行它们支持的代码。工具链依赖可在 `Profile.ReadOnly` 中显式授权。
 
+## 执行大模型生成的 Python 或 Shell 脚本
+
+让模型返回结构化字段 `language` 和 `code`。业务服务只接受 `python` 和 `shell`，在启动时固定解释器、依赖目录和权限。每个请求调用 `Manager.RunScript`，它会创建空的私有工作区，将源码原样写入 `sandbox.ScriptFile`，执行后回收工作区。多个请求复用同一个 Manager 和 Runner。
+
+例如，在 Linux 将下面两项加入 `sandbox.Config.Profiles`，再按业务允许的语言选择其中一项。macOS 的 Python 需要授权对应版本的运行库，可直接参考可运行示例的配置。
+
+```go
+profiles := map[string]sandbox.Profile{
+    "python": {Program: "/usr/bin/python3", Args: []string{"-I", "-S", "-B", sandbox.ScriptFile}},
+    "shell":  {Program: "/bin/sh", Args: []string{sandbox.ScriptFile}},
+}
+```
+
+```go
+var stdout, stderr bytes.Buffer
+result, err := manager.RunScript(ctx, "python", modelResponse.Code,
+    sandbox.Streams{Stdout: &stdout, Stderr: &stderr})
+if err != nil {
+    return err
+}
+// result.ExitCode 为解释器退出码；result.Truncated 表示两路输出触及上限并发生截断。
+```
+
+从仓库根目录可直接试跑。示例返回 `exit_code`、`stdout`、`stderr` 和 `truncated`。
+
+```sh
+cd examples/service
+echo '{"language":"python","code":"print(sum([2, 3, 5]))"}' | go run ./modelscript
+echo '{"language":"shell","code":"printf hello"}' | go run ./modelscript
+```
+
+**脚本需要 Python 包时**，常用包可在构建镜像时安装到专用目录，由所有任务只读复用。需要每个任务独立安装时，示例支持 `"dependencies":"project"`：沙箱内的 pip 校验预备好的 wheel 和锁文件，安装到本次工作区，再运行脚本。两种方式下脚本均可离线执行。[预装、按任务安装与完整接入示例](examples/service/modelscript/README.md)
+
 ## 托管一个完整的沙箱会话
 
 服务启动时创建一个 `Runner` 和一个 `Manager`。同一服务内的会话共用执行队列和并发预算。用 `Manager.Create` 为每项业务创建一个空的私有工作区。命令之间保留文件，每次执行都启动新进程。下面假设 `runner` 配置了名为 `read` 的 profile，执行 `/bin/cat input.txt`。
