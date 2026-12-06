@@ -117,6 +117,25 @@ PYTHON
 
 每次运行命令行示例或调用 `e.Run` 都会创建新会话。业务服务通过 `e.NewSession(ctx)` 连续运行多段 `python-project` 源码时，成功安装一次即可复用。如果 pip 安装失败，同一会话仍可读回文件；修复依赖后创建新会话重试。内置包默认关闭，启用后，部署方提供的同名包优先。
 
+## 工作卷、出口和排队
+
+在业务服务启动时把受信任的工作卷及各脚本模式允许访问的主机交给执行器。例如采用以下配置，指定服务账号拥有的绝对目录，并对 Python 脚本开放一个 HTTPS 目标。
+
+```go
+config := script.Config{
+    BaseDir: "/var/lib/my-service/sandboxes",
+    MaxConcurrent: 1,
+    MaxQueued: 2,
+    Network: map[string]sandbox.NetworkPolicy{
+        "python": {Allow: []string{"api.example.com:443"}},
+    },
+}
+```
+
+预先创建 `BaseDir`，保证其他账号无写权限，使用支持 flock 的本地文件系统。会话工作区与每条命令的临时文件都写入该卷，容量由卷配额约束。新执行器在相同目录启动时会回收已退出实例留下的工作区和命令临时目录。`shell`、`python`、`python-project` 各自使用对应的出口白名单。离线 pip 安装单独执行。macOS 开通网络后，请用 `exec` 运行需要联网的外部命令。[网络策略](../../../README.md#给指定命令开通网络)
+
+`result.QueueDuration` 记录该次调用实际在命令队列中的等待总时间，包括本次发生的依赖安装阶段。直接获得名额的命令返回零。使用 `errors.Is` 区分 `sandbox.ErrQueueFull`（命令队列已满）、`sandbox.ErrSessionCapacity`（工作区已用完）、`sandbox.ErrSessionBusy`（本会话已有操作）。三者均可用 `sandbox.ErrBusy` 匹配。安装在排队期间超时或被取消后，可以用新的 context 在原会话重试。
+
 ## 部署参数
 
 命令行示例从环境变量构造 `script.PythonConfig`。使用 Go 库时，直接设置下表中的字段。
