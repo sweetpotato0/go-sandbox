@@ -131,7 +131,7 @@ func TestSessionErrorsAndSettings(t *testing.T) {
 		{sandbox.ErrClosed, 410}, {sandbox.ErrBusy, 429}, {context.DeadlineExceeded, 504}, {context.Canceled, 408}, {sandbox.ErrNotFound, 404}, {os.ErrNotExist, 404}, {sandbox.ErrInvalidPath, 400}, {sandbox.ErrFileTooLarge, 413}, {errors.New("driver failed"), 500},
 	} {
 		w := httptest.NewRecorder()
-		sessionError(w, test.err)
+		fileError(w, test.err)
 		if w.Code != test.code {
 			t.Fatalf("%v = %d", test.err, w.Code)
 		}
@@ -210,5 +210,31 @@ func TestDeleteInterruptsStalledUpload(t *testing.T) {
 	}
 	if time.Since(start) > 2*time.Second {
 		t.Fatal("deletion waited for the ordinary read timeout")
+	}
+}
+
+func TestHTTPReportsQueueAndCapacityReason(t *testing.T) {
+	for _, tc := range []struct {
+		err    error
+		reason string
+	}{{sandbox.ErrQueueFull, "queue_full"}, {sandbox.ErrSessionBusy, "session_busy"}, {sandbox.ErrSessionCapacity, "session_capacity"}} {
+		w := httptest.NewRecorder()
+		sessionError(w, tc.err)
+		if w.Code != 429 || !strings.Contains(w.Body.String(), `"code":"busy"`) || !strings.Contains(w.Body.String(), `"reason":"`+tc.reason+`"`) {
+			t.Fatal(tc.reason, w.Body.String())
+		}
+	}
+	s, err := newService(opts(), "key", executorFunc(func(context.Context, sandbox.Request, sandbox.Streams) (sandbox.Result, error) {
+		return sandbox.Result{QueueDuration: 3 * time.Millisecond}, nil
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.close()
+	w := invoke(s.handler(), "POST", "/v1/jobs", body, "key")
+	s.done.Wait()
+	res := invoke(s.handler(), "GET", w.Header().Get("Location"), "", "key")
+	if !strings.Contains(res.Body.String(), `"queue_ms":3`) {
+		t.Fatal(res.Body.String())
 	}
 }

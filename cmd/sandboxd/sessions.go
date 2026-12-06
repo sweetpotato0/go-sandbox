@@ -46,6 +46,7 @@ type sessionInfo struct {
 }
 
 type execResult struct {
+	QueueMS   int64  `json:"queue_ms,omitempty"`
 	ExitCode  int    `json:"exit_code"`
 	Stdout    []byte `json:"stdout,omitempty"`
 	Stderr    []byte `json:"stderr,omitempty"`
@@ -135,7 +136,7 @@ func (s *service) execute(w http.ResponseWriter, r *http.Request, session *sandb
 		if closed {
 			sessionError(w, sandbox.ErrClosed)
 		} else {
-			sessionError(w, sandbox.ErrBusy)
+			sessionError(w, sandbox.ErrQueueFull)
 		}
 		return
 	}
@@ -162,7 +163,7 @@ func (s *service) execute(w http.ResponseWriter, r *http.Request, session *sandb
 		sessionError(w, err)
 		return
 	}
-	reply(w, 200, execResult{result.ExitCode, out.Bytes(), diag.Bytes(), result.Truncated})
+	reply(w, 200, execResult{ExitCode: result.ExitCode, Stdout: out.Bytes(), Stderr: diag.Bytes(), Truncated: result.Truncated, QueueMS: result.QueueDuration.Milliseconds()})
 }
 
 func fileName(w http.ResponseWriter, r *http.Request) (string, bool) {
@@ -183,7 +184,7 @@ func (s *service) uploadFile(w http.ResponseWriter, r *http.Request, session *sa
 	defer transferDeadline(r.Context(), session, 15*time.Second, controller.SetReadDeadline)()
 	_, err := session.WriteFile(r.Context(), path, r.Body)
 	if err != nil {
-		sessionError(w, err)
+		fileError(w, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -211,7 +212,7 @@ func download(w http.ResponseWriter, read func(io.Writer) (int64, error)) {
 			panic(http.ErrAbortHandler)
 		}
 		w.Header().Del("Content-Disposition")
-		sessionError(w, err)
+		fileError(w, err)
 	}
 }
 
@@ -250,11 +251,27 @@ func transferDeadline(ctx context.Context, session *sandbox.Session, timeout tim
 	return func() { close(stop); <-done }
 }
 
+func fileError(w http.ResponseWriter, err error) {
+	if errors.Is(err, fs.ErrNotExist) {
+		err = sandbox.ErrNotFound
+	}
+	sessionError(w, err)
+}
+
 func sessionError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, sandbox.ErrBusy):
-		replyError(w, 429, "busy", "The session or runner has reached its capacity.")
-	case errors.Is(err, sandbox.ErrNotFound), errors.Is(err, fs.ErrNotExist):
+		body := map[string]string{"code": "busy", "message": "The session or runner has reached its capacity."}
+		switch {
+		case errors.Is(err, sandbox.ErrQueueFull):
+			body["reason"] = "queue_full"
+		case errors.Is(err, sandbox.ErrSessionCapacity):
+			body["reason"] = "session_capacity"
+		case errors.Is(err, sandbox.ErrSessionBusy):
+			body["reason"] = "session_busy"
+		}
+		reply(w, 429, body)
+	case errors.Is(err, sandbox.ErrNotFound):
 		replyError(w, 404, "not_found", "The requested session or file is unavailable.")
 	case errors.Is(err, sandbox.ErrClosed):
 		replyError(w, 410, "closed", "The session is closed.")

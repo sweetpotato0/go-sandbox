@@ -36,6 +36,7 @@ type job struct {
 	Stdout    []byte    `json:"stdout,omitempty"`
 	Stderr    []byte    `json:"stderr,omitempty"`
 	Truncated bool      `json:"truncated,omitempty"`
+	QueueMS   int64     `json:"queue_ms,omitempty"`
 }
 
 type storedJob struct {
@@ -251,6 +252,7 @@ func (s *service) run(ctx context.Context, j storedJob, req sandbox.Request) {
 	defer s.done.Done()
 	var stdout, stderr bytes.Buffer
 	result, err := s.runner.Run(ctx, req, sandbox.Streams{Stdout: &stdout, Stderr: &stderr})
+	j.QueueMS = result.QueueDuration.Milliseconds()
 	j.Stdout, j.Stderr, j.Truncated = stdout.Bytes(), stderr.Bytes(), result.Truncated
 	switch {
 	case err == nil:

@@ -49,12 +49,17 @@ func (s *service) restore() error {
 	return s.writeSnapshot(s.cfg.StateFile, s.jobs)
 }
 
-// save replaces one private snapshot after writing all bytes to stable storage.
+// A successful commit includes the rename and the parent directory sync.
 func saveSnapshot(path string, jobs map[string]storedJob) error {
 	if path == "" {
 		return nil
 	}
 	dir := filepath.Dir(path)
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
 	f, err := os.CreateTemp(dir, ".sandboxd-*")
 	if err != nil {
 		return err
@@ -63,20 +68,11 @@ func saveSnapshot(path string, jobs map[string]storedJob) error {
 	if err = json.NewEncoder(f).Encode(jobs); err == nil {
 		err = f.Sync()
 	}
-	closeErr := f.Close()
-	if err != nil {
+	if err := errors.Join(err, f.Close()); err != nil {
 		return err
-	}
-	if closeErr != nil {
-		return closeErr
 	}
 	if err = os.Rename(f.Name(), path); err != nil {
 		return err
 	}
-	d, err := os.Open(dir)
-	if err != nil {
-		return err
-	}
-	defer d.Close()
 	return d.Sync()
 }
