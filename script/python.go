@@ -15,7 +15,8 @@ import (
 type PythonConfig struct {
 	Program     string   // 解释器的绝对路径。留空时查找当前平台的系统 Python。
 	ReadOnly    []string // 解释器运行所需的额外只读路径，每项均为绝对路径。
-	PackagesDir string   // 预装依赖的绝对目录。留空时只使用标准库。
+	PackagesDir string   // 预装依赖的绝对目录，优先于内置库。
+	Builtins    bool     // 向两种 Python 模式提供内置的 jmespath 和 tabulate。
 	Wheelhouse  string   // 项目依赖的绝对目录，包含 wheel 文件和带哈希的 requirements.txt。
 	PipLibrary  string   // 包含 pip 包的绝对目录。留空时使用解释器自带的 pip。
 }
@@ -68,27 +69,31 @@ func pythonBaseProfile(config PythonConfig) (sandbox.Profile, error) {
 }
 
 // 仅在脚本使用部署方预装依赖时授权该目录。项目模式自行装入会话内的依赖。
-func withPreinstalled(p sandbox.Profile, dir string) (sandbox.Profile, error) {
-	if dir == "" {
-		return p, nil
+func withPreinstalled(p sandbox.Profile, dir string, wheels ...string) (sandbox.Profile, error) {
+	if dir != "" {
+		if _, err := packageDirectory("PythonConfig.PackagesDir", dir); err != nil {
+			return sandbox.Profile{}, err
+		}
+		p.ReadOnly = append(slices.Clip(p.ReadOnly), dir)
+		wheels = append([]string{dir}, wheels...)
 	}
-	if _, err := packageDirectory("PythonConfig.PackagesDir", dir); err != nil {
-		return sandbox.Profile{}, err
-	}
-	p.ReadOnly = append(slices.Clip(p.ReadOnly), dir)
-	return scriptWithPackages(p, dir), nil
+	return scriptWithPackages(p, wheels...), nil
 }
 
 // 目录和脚本作为独立参数传入。先载入标准库，再追加依赖目录，
 // 保持脚本作为 __main__ 运行，并向脚本传递普通文件执行时的参数。
-func scriptWithPackages(p sandbox.Profile, packagesDir string) sandbox.Profile {
+func scriptWithPackages(p sandbox.Profile, packages ...string) sandbox.Profile {
+	if len(packages) == 0 {
+		return p
+	}
 	const launcher = `import os, runpy, sys
-packages, script = sys.argv[1:]
-sys.path.append(os.path.abspath(packages))
+*packages, script = sys.argv[1:]
+sys.path.extend(os.path.abspath(path) for path in packages)
 sys.argv = [script]
 runpy.run_path(script, run_name="__main__")
 `
-	p.Args = []string{"-I", "-S", "-B", "-c", launcher, packagesDir, sandbox.ScriptFile}
+	p.Args = append([]string{"-I", "-S", "-B", "-c", launcher}, packages...)
+	p.Args = append(p.Args, sandbox.ScriptFile)
 	return p
 }
 

@@ -32,6 +32,7 @@ type Executor struct {
 	maxSource  int64
 	pythonErr  error
 	projectErr error
+	builtins   *pythonBuiltins
 }
 
 // New 创建可复用的执行器。Python 环境不可用时，对应配置在 Run 时返回错误，Shell 仍可使用。
@@ -59,27 +60,14 @@ func New(cfg Config) (*Executor, error) {
 		cfg.MaxSourceBytes = 64 << 10
 	}
 	profiles := map[string]sandbox.Profile{"shell": {Program: "/bin/sh", Args: []string{sandbox.ScriptFile}}}
-	python, baseErr := pythonBaseProfile(cfg.Python)
-	pythonErr, projectErr := baseErr, baseErr
-	if baseErr == nil {
-		var p sandbox.Profile
-		if p, pythonErr = withPreinstalled(python, cfg.Python.PackagesDir); pythonErr == nil {
-			profiles["python"] = p
-		}
-		if cfg.Python.Wheelhouse == "" {
-			projectErr = errors.New("python-project 需要配置 Python.Wheelhouse")
-		} else if p, projectErr = installProfile(python, cfg.Python.Wheelhouse, cfg.Python.PipLibrary); projectErr == nil {
-			profiles["install-project"] = p
-			profiles["python-project"] = scriptWithPackages(python, "deps")
-		}
-	}
+	bundle, pythonErr, projectErr := pythonProfiles(cfg.Python, profiles)
 	r, err := sandbox.New(sandbox.Config{
 		Profiles: profiles, Limits: cfg.Limits,
 		MaxConcurrent: cfg.MaxConcurrent, MaxQueued: cfg.MaxQueued,
 		MaxDuration: cfg.MaxDuration, MaxOutputBytes: cfg.MaxOutputBytes,
 	})
 	if err != nil {
-		return nil, err
+		return nil, errors.Join(err, bundle.close())
 	}
 	// 单次调用包括排队和可选的安装阶段。调用方的 context 可为整个流程设置更短的期限。
 	m, err := sandbox.NewManager(r, sandbox.ManagerOptions{
@@ -88,9 +76,12 @@ func New(cfg Config) (*Executor, error) {
 	})
 	if err != nil {
 		r.Close()
-		return nil, err
+		return nil, errors.Join(err, bundle.close())
 	}
-	return &Executor{runner: r, manager: m, maxSource: cfg.MaxSourceBytes, pythonErr: pythonErr, projectErr: projectErr}, nil
+	return &Executor{
+		runner: r, manager: m, maxSource: cfg.MaxSourceBytes,
+		pythonErr: pythonErr, projectErr: projectErr, builtins: bundle,
+	}, nil
 }
 
 // Run 按 shell、python 或 python-project 配置执行原始源码。
@@ -128,5 +119,5 @@ func (e *Executor) checkScript(profile, source string) error {
 func (e *Executor) Close() error {
 	err := e.manager.Close()
 	e.runner.Close()
-	return err
+	return errors.Join(err, e.builtins.close())
 }
