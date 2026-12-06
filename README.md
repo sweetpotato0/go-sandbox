@@ -18,7 +18,7 @@ cd examples/service
 go run .
 ```
 
-示例将输入写到任务目录，执行 `/bin/cat`，并把子进程的输出直接传回调用方。业务服务在启动时创建并保存 runner，在关闭服务时调用 `Close()`。
+示例创建私有会话，上传输入文件，连续执行两个命令，从工作区读回结果，然后销毁会话。如果服务已经有自己的工作目录，可以直接调用 `Runner.Run`：
 
 ```go
 runner, err := sandbox.New(sandbox.Config{
@@ -38,6 +38,41 @@ result, err := runner.Run(ctx,
 ```
 
 `Workspace` 是服务已经授权的绝对目录。子进程在此处工作，写入直接保留。分配独立的工作目录可隔离不同任务的文件。宿主应控制这些目录的父目录、工具链和配置。程序从固定 profile 中选择。若 profile 设置 `AllowArgs: true`，调用方可以通过 `Request.Args` 追加逐项传递的参数。对 shell、解释器和编译工具开放参数也会允许执行它们支持的代码。工具链依赖可在 `Profile.ReadOnly` 中显式授权。
+
+## 托管一个完整的沙箱会话
+
+服务启动时创建一个 `Runner` 和一个 `Manager`。同一服务内的会话共用执行队列和并发预算。用 `Manager.Create` 为每项业务创建一个空的私有工作区。命令之间保留文件，每次执行都启动新进程。下面假设 `runner` 配置了名为 `read` 的 profile，执行 `/bin/cat input.txt`。
+
+```go
+manager, err := sandbox.NewManager(runner, sandbox.ManagerOptions{})
+if err != nil {
+    return err
+}
+defer manager.Close()
+
+session, err := manager.Create(ctx)
+if err != nil {
+    return err
+}
+defer session.Close()
+_, err = session.WriteFile(ctx, "input.txt", strings.NewReader("hello\n"))
+if err != nil {
+    return err
+}
+result, err := session.Run(ctx, "read", nil, sandbox.Streams{Stdout: stdout})
+if err != nil {
+    return err
+}
+if result.ExitCode != 0 {
+    return fmt.Errorf("read exited with code %d", result.ExitCode)
+}
+```
+
+- **文件**：用 `WriteFile`、`ReadFile` 传输工作区中的相对路径。上传使用同目录临时文件和原子替换，中途失败会保留原文件。传输只接受普通文件，拒绝符号链接、多硬链接和 FIFO。自定义流需要让阻塞的读写能够响应取消。
+- **容量**：默认最多 8 个会话，绝对生命周期 15 分钟，单次文件传输上限 8 MiB。同一会话的命令和文件操作串行，重叠调用返回 `ErrBusy`。空闲会话占一个会话名额，只有执行命令才占 runner 的执行名额。总磁盘用量由文件系统或卷的配额限制。
+- **关闭**：可通过 `Lookup(id)` 找到本 manager 的活跃会话。到期或 `Close()` 会取消正在执行的操作、等待收尾并删除其工作区。正式服务应检查关闭错误，并先关闭 manager，再关闭 runner。
+- **重启**：需要自动清理异常退出遗留的工作区时，配置 `ManagerOptions.BaseDir`，指定服务账号拥有、其他账号不可写的现有目录，使用支持 flock 的本地文件系统。启动时检查目录标记和实例锁，只回收已退出实例的工作区。会话 ID 随进程结束失效。若使用默认系统临时目录，正常退出会清理；进程被强制结束后的残留由宿主临时目录清理策略处理。
+- **隔离范围**：给 base 目录分配独立位置，放在所有外部任务的可写工作区和额外读授权之外。每个 HTTP bearer 的持有者都能访问服务的全部会话；对多个用户开放时，由上层服务绑定用户与会话 ID 并授权。
 
 ## 在小容器内执行 Go 测试
 
