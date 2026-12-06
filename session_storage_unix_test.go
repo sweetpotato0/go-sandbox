@@ -438,6 +438,9 @@ func TestRecoveryWithInvalidPathComponent(t *testing.T) {
 	if err := os.WriteFile(file, nil, 0600); err != nil {
 		t.Fatal(err)
 	}
+	if err := recoverStorage(filepath.Join(base, "already-gone")); err != nil {
+		t.Fatal(err)
+	}
 	child := filepath.Join(file, "child")
 	if err := recoverStorage(child); err == nil {
 		t.Fatal("non-directory accepted")
