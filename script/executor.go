@@ -1,0 +1,118 @@
+// Package script 在独立的沙箱会话中执行调用方提供的 Python 或 POSIX Shell 源码。
+package script
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math"
+	"time"
+
+	"example.com/go-sandbox"
+)
+
+// Config 由宿主服务在启动时设置。零值配置适合运行短脚本。
+type Config struct {
+	Python         PythonConfig
+	Limits         sandbox.Limits // 任务的 CPU、内存和进程数硬上限，需后端支持。
+	MaxSourceBytes int64          // 每次调用的源码上限，默认 64 KiB。
+	MaxOutputBytes int64          // 单个命令的两路输出共享额度，默认 64 KiB。
+	MaxDuration    time.Duration  // 命令获准执行后的时限，默认 15 秒。
+	MaxConcurrent  int            // 同时运行的命令数，默认 1。
+	MaxQueued      int            // 最多等待的命令数，默认 2，设为 -1 时不排队。
+}
+
+// Executor 在多次调用间共用执行队列，每次 Run 使用一个新的私有工作区。
+type Executor struct {
+	runner     *sandbox.Runner
+	manager    *sandbox.Manager
+	maxSource  int64
+	pythonErr  error
+	projectErr error
+}
+
+// New 创建可复用的执行器。Python 环境不可用时，对应配置在 Run 时返回错误，Shell 仍可使用。
+func New(cfg Config) (*Executor, error) {
+	if cfg.MaxConcurrent == 0 {
+		cfg.MaxConcurrent = 1
+	}
+	if cfg.MaxQueued == 0 {
+		cfg.MaxQueued = 2
+	}
+	waiting := max(0, cfg.MaxQueued)
+	if cfg.MaxConcurrent > math.MaxInt-waiting || cfg.MaxSourceBytes < 0 {
+		return nil, errors.New("沙箱容量设置无效")
+	}
+	if cfg.MaxDuration == 0 {
+		cfg.MaxDuration = 15 * time.Second
+	}
+	if cfg.MaxOutputBytes == 0 {
+		cfg.MaxOutputBytes = 64 << 10
+	}
+	if cfg.MaxSourceBytes == 0 {
+		cfg.MaxSourceBytes = 64 << 10
+	}
+	profiles := map[string]sandbox.Profile{"shell": {Program: "/bin/sh", Args: []string{sandbox.ScriptFile}}}
+	python, baseErr := pythonBaseProfile(cfg.Python)
+	pythonErr, projectErr := baseErr, baseErr
+	if baseErr == nil {
+		var p sandbox.Profile
+		if p, pythonErr = withPreinstalled(python, cfg.Python.PackagesDir); pythonErr == nil {
+			profiles["python"] = p
+		}
+		if cfg.Python.Wheelhouse == "" {
+			projectErr = errors.New("python-project 需要配置 Python.Wheelhouse")
+		} else if p, projectErr = installProfile(python, cfg.Python.Wheelhouse, cfg.Python.PipLibrary); projectErr == nil {
+			profiles["install-project"] = p
+			profiles["python-project"] = scriptWithPackages(python, "deps")
+		}
+	}
+	r, err := sandbox.New(sandbox.Config{
+		Profiles: profiles, Limits: cfg.Limits,
+		MaxConcurrent: cfg.MaxConcurrent, MaxQueued: cfg.MaxQueued,
+		MaxDuration: cfg.MaxDuration, MaxOutputBytes: cfg.MaxOutputBytes,
+	})
+	if err != nil {
+		return nil, err
+	}
+	// 单次调用包括排队和可选的安装阶段。调用方的 context 可为整个流程设置更短的期限。
+	m, err := sandbox.NewManager(r, sandbox.ManagerOptions{
+		MaxSessions: cfg.MaxConcurrent + waiting, MaxFileBytes: cfg.MaxSourceBytes,
+	})
+	if err != nil {
+		r.Close()
+		return nil, err
+	}
+	return &Executor{runner: r, manager: m, maxSource: cfg.MaxSourceBytes, pythonErr: pythonErr, projectErr: projectErr}, nil
+}
+
+// Run 按 shell、python 或 python-project 配置执行原始源码。
+// 调用方从 streams 接收标准输出和标准错误，脚本的非零退出码保存在 Result 中。
+func (e *Executor) Run(ctx context.Context, profile, source string, streams sandbox.Streams) (sandbox.Result, error) {
+	failed := sandbox.Result{ExitCode: -1}
+	if int64(len(source)) > e.maxSource {
+		return failed, sandbox.ErrFileTooLarge
+	}
+	switch profile {
+	case "shell":
+	case "python":
+		if e.pythonErr != nil {
+			return failed, e.pythonErr
+		}
+	case "python-project":
+		if e.projectErr != nil {
+			return failed, e.projectErr
+		}
+		return runWithPackages(ctx, e.manager, source, streams)
+	default:
+		return failed, fmt.Errorf("未知脚本执行配置 %q", profile)
+	}
+	return e.manager.RunScript(ctx, profile, source, streams)
+}
+
+// Close 取消任务，等待执行结束并回收工作区。
+func (e *Executor) Close() error {
+	err := e.manager.Close()
+	e.runner.Close()
+	return err
+}

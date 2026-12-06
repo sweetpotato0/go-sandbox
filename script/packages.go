@@ -1,4 +1,4 @@
-package main
+package script
 
 import (
 	"bytes"
@@ -16,8 +16,8 @@ import (
 
 // wheel 和锁文件都由部署方准备。安装进程使用单独的无网络配置，
 // 即使锁文件引用远程地址，也无法从沙箱访问网络。
-func installProfile(python sandbox.Profile, wheelhouse string) (sandbox.Profile, error) {
-	house, err := packageDirectory("SANDBOX_WHEELHOUSE", wheelhouse)
+func installProfile(python sandbox.Profile, wheelhouse, pipLibrary string) (sandbox.Profile, error) {
+	house, err := packageDirectory("PythonConfig.Wheelhouse", wheelhouse)
 	if err != nil {
 		return sandbox.Profile{}, err
 	}
@@ -34,8 +34,8 @@ func installProfile(python sandbox.Profile, wheelhouse string) (sandbox.Profile,
 		// pip 用 platform.mac_ver() 获取系统版本，以选择兼容的 wheel。
 		p.ReadOnly = append(p.ReadOnly, "/System/Library/CoreServices/SystemVersion.plist")
 	}
-	if dir := os.Getenv("SANDBOX_PIP_LIBRARY"); dir != "" {
-		library, err := packageDirectory("SANDBOX_PIP_LIBRARY", dir)
+	if pipLibrary != "" {
+		library, err := packageDirectory("PythonConfig.PipLibrary", pipLibrary)
 		if err != nil {
 			return sandbox.Profile{}, err
 		}

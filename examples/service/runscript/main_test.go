@@ -1,0 +1,138 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"testing"
+	"testing/iotest"
+	"time"
+
+	"example.com/go-sandbox"
+)
+
+func requireBackend(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS == "linux" {
+		if _, err := exec.LookPath("nsjail"); err != nil {
+			t.Skip("运行脚本需要 nsjail")
+		}
+	} else if runtime.GOOS != "darwin" {
+		t.Skip("运行脚本需要 macOS 或 Linux")
+	}
+}
+
+func TestRawSourceAndStreams(t *testing.T) {
+	requireBackend(t)
+	t.Setenv("SANDBOX_PYTHON", filepath.Join(t.TempDir(), "missing"))
+	const source = "printf '%s\\n' '{\"值\": \"$HOME\"}'\nprintf 'diagnostic' >&2\nexit 7"
+	name := filepath.Join(t.TempDir(), "source.sh")
+	if err := os.WriteFile(name, []byte(source), 0600); err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.Open(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	var out, stderr bytes.Buffer
+	code, err := run(t.Context(), []string{"shell"}, file, &out, &stderr)
+	if err != nil || code != 7 || out.String() != "{\"值\": \"$HOME\"}\n" || stderr.String() != "diagnostic" {
+		t.Fatalf("exit=%d stdout=%q stderr=%q error=%v", code, out.String(), stderr.String(), err)
+	}
+}
+
+func TestInvalidModePrecedesStdin(t *testing.T) {
+	for _, args := range [][]string{nil, {"bogus"}, {"python", "extra"}} {
+		code, err := run(t.Context(), args, iotest.ErrReader(errors.New("unexpected read")), io.Discard, io.Discard)
+		if code != 2 || err == nil || !strings.Contains(err.Error(), "python-project") {
+			t.Fatalf("args=%v code=%d err=%v", args, code, err)
+		}
+	}
+}
+
+func TestBoundedAndBrokenInput(t *testing.T) {
+	requireBackend(t)
+	for _, n := range []int{sourceLimit, sourceLimit + 1} {
+		in := "#" + strings.Repeat("x", n-1)
+		code, err := run(t.Context(), []string{"shell"}, strings.NewReader(in), io.Discard, io.Discard)
+		if n == sourceLimit {
+			if err != nil || code != 0 {
+				t.Fatalf("边界输入 %d %v", code, err)
+			}
+		} else if code != 1 || !errors.Is(err, sandbox.ErrFileTooLarge) {
+			t.Fatalf("过大输入 %d %v", code, err)
+		}
+	}
+	src, send := io.Pipe()
+	defer src.Close()
+	readErr := errors.New("上游输入中断")
+	done := make(chan error, 1)
+	go func() { _, err := run(t.Context(), []string{"shell"}, src, io.Discard, io.Discard); done <- err }()
+	if _, err := io.WriteString(send, "printf unfinished"); err != nil {
+		t.Fatal(err)
+	}
+	send.CloseWithError(readErr)
+	select {
+	case err := <-done:
+		if !errors.Is(err, readErr) {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("输入中断后仍在等待")
+	}
+}
+
+func TestCancelBlockedStdin(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	src, send := io.Pipe()
+	defer send.Close()
+	done := make(chan error, 1)
+	// 写端保持打开，模拟无法用 Close 打断系统调用的标准输入。
+	blocked := struct{ io.Reader }{src}
+	go func() { _, err := run(ctx, []string{"shell"}, blocked, io.Discard, io.Discard); done <- err }()
+	if _, err := io.WriteString(send, "#"); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("取消后仍在等待标准输入")
+	}
+}
+
+func TestDeploymentEnvironment(t *testing.T) {
+	t.Setenv("SANDBOX_PYTHON", "/tools/python")
+	t.Setenv("SANDBOX_PYTHON_READONLY", strings.Join([]string{"/tools/a", "/tools/b"}, string(os.PathListSeparator)))
+	t.Setenv("SANDBOX_PYTHON_PACKAGES", "/packages")
+	t.Setenv("SANDBOX_WHEELHOUSE", "/wheels")
+	t.Setenv("SANDBOX_PIP_LIBRARY", "/pip")
+	p := configFromEnvironment().Python
+	if p.Program != "/tools/python" || !slices.Equal(p.ReadOnly, []string{"/tools/a", "/tools/b"}) || p.PackagesDir != "/packages" || p.Wheelhouse != "/wheels" || p.PipLibrary != "/pip" {
+		t.Fatalf("配置没有按环境透传：%+v", p)
+	}
+}
+
+func TestResultTruncation(t *testing.T) {
+	var diag bytes.Buffer
+	code, err := report(sandbox.Result{ExitCode: 7, Truncated: true}, &diag)
+	if code != 7 || err != nil || !strings.Contains(diag.String(), "截断") {
+		t.Fatalf("exit=%d err=%v diag=%q", code, err, diag.String())
+	}
+	code, err = report(sandbox.Result{ExitCode: -1}, io.Discard)
+	if code != 1 || err == nil {
+		t.Fatalf("没有退出状态时返回 %d %v", code, err)
+	}
+}

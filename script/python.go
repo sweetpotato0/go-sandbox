@@ -1,4 +1,4 @@
-package main
+package script
 
 import (
 	"errors"
@@ -11,9 +11,17 @@ import (
 	"example.com/go-sandbox"
 )
 
-// 解释器及其运行库由服务部署方配置，模型只提供脚本内容。
-func pythonBaseProfile() (sandbox.Profile, error) {
-	p := sandbox.Profile{Program: os.Getenv("SANDBOX_PYTHON")}
+// PythonConfig 由调用方指定 Python 解释器及其可读取的依赖。
+type PythonConfig struct {
+	Program     string   // 解释器的绝对路径。留空时查找当前平台的系统 Python。
+	ReadOnly    []string // 解释器运行所需的额外只读路径，每项均为绝对路径。
+	PackagesDir string   // 预装依赖的绝对目录。留空时只使用标准库。
+	Wheelhouse  string   // 项目依赖的绝对目录，包含 wheel 文件和带哈希的 requirements.txt。
+	PipLibrary  string   // 包含 pip 包的绝对目录。留空时使用解释器自带的 pip。
+}
+
+func pythonBaseProfile(config PythonConfig) (sandbox.Profile, error) {
+	p := sandbox.Profile{Program: config.Program}
 	if p.Program == "" {
 		switch runtime.GOOS {
 		case "linux":
@@ -28,11 +36,11 @@ func pythonBaseProfile() (sandbox.Profile, error) {
 				return sandbox.Profile{}, err
 			}
 		default:
-			return sandbox.Profile{}, fmt.Errorf("此示例不支持 %s", runtime.GOOS)
+			return sandbox.Profile{}, fmt.Errorf("无法在 %s 上自动查找 Python 解释器", runtime.GOOS)
 		}
 	}
 	if !filepath.IsAbs(p.Program) {
-		return sandbox.Profile{}, errors.New("SANDBOX_PYTHON 需要绝对路径")
+		return sandbox.Profile{}, errors.New("PythonConfig.Program 需要绝对路径")
 	}
 	info, err := os.Stat(p.Program)
 	if err != nil {
@@ -41,7 +49,7 @@ func pythonBaseProfile() (sandbox.Profile, error) {
 	if !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 {
 		return sandbox.Profile{}, fmt.Errorf("Python 解释器需要可执行文件：%s", p.Program)
 	}
-	for _, name := range filepath.SplitList(os.Getenv("SANDBOX_PYTHON_READONLY")) {
+	for _, name := range config.ReadOnly {
 		if !filepath.IsAbs(name) {
 			return sandbox.Profile{}, fmt.Errorf("Python 只读授权需要绝对路径：%q", name)
 		}
@@ -60,12 +68,11 @@ func pythonBaseProfile() (sandbox.Profile, error) {
 }
 
 // 仅在脚本使用部署方预装依赖时授权该目录。项目模式自行装入会话内的依赖。
-func withPreinstalled(p sandbox.Profile) (sandbox.Profile, error) {
-	dir := os.Getenv("SANDBOX_PYTHON_PACKAGES")
+func withPreinstalled(p sandbox.Profile, dir string) (sandbox.Profile, error) {
 	if dir == "" {
 		return p, nil
 	}
-	if _, err := packageDirectory("SANDBOX_PYTHON_PACKAGES", dir); err != nil {
+	if _, err := packageDirectory("PythonConfig.PackagesDir", dir); err != nil {
 		return sandbox.Profile{}, err
 	}
 	p.ReadOnly = append(slices.Clip(p.ReadOnly), dir)
@@ -110,5 +117,5 @@ func applePython(versionsDirs []string) (sandbox.Profile, error) {
 		}
 		return sandbox.Profile{Program: exe, ReadOnly: []string{dylib, stdlib}}, nil
 	}
-	return sandbox.Profile{}, errors.New("未找到完整的 Apple Python framework；请设置 SANDBOX_PYTHON 和 SANDBOX_PYTHON_READONLY")
+	return sandbox.Profile{}, errors.New("未找到完整的 Apple Python framework，请设置 PythonConfig.Program 和 PythonConfig.ReadOnly")
 }

@@ -1,4 +1,4 @@
-package main
+package script
 
 import (
 	"os"
@@ -12,11 +12,8 @@ import (
 )
 
 func TestPythonDeploymentOverrides(t *testing.T) {
-	t.Setenv("SANDBOX_PYTHON_PACKAGES", "")
 	libs := []string{t.TempDir(), t.TempDir()}
-	t.Setenv("SANDBOX_PYTHON", "/bin/sh")
-	t.Setenv("SANDBOX_PYTHON_READONLY", strings.Join(libs, string(os.PathListSeparator)))
-	p, err := pythonBaseProfile()
+	p, err := pythonBaseProfile(PythonConfig{Program: "/bin/sh", ReadOnly: libs})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -26,16 +23,17 @@ func TestPythonDeploymentOverrides(t *testing.T) {
 }
 
 func TestPythonRejectsInvalidConfiguration(t *testing.T) {
-	t.Setenv("SANDBOX_PYTHON_PACKAGES", "")
-	tests := []struct{ program, libs string }{
-		{"python3", ""}, {"/bin/sh", "relative"}, {"/bin/sh", "/"}, {"/bin/sh", filepath.Join(t.TempDir(), "absent")},
-		{filepath.Join(t.TempDir(), "missing"), ""}, {t.TempDir(), ""},
+	tests := []PythonConfig{
+		{Program: "python3"},
+		{Program: "/bin/sh", ReadOnly: []string{"relative"}},
+		{Program: "/bin/sh", ReadOnly: []string{"/"}},
+		{Program: "/bin/sh", ReadOnly: []string{filepath.Join(t.TempDir(), "absent")}},
+		{Program: filepath.Join(t.TempDir(), "missing")},
+		{Program: t.TempDir()},
 	}
-	for _, tc := range tests {
-		t.Setenv("SANDBOX_PYTHON", tc.program)
-		t.Setenv("SANDBOX_PYTHON_READONLY", tc.libs)
-		if _, err := pythonBaseProfile(); err == nil {
-			t.Errorf("接受无效配置：%q %q", tc.program, tc.libs)
+	for _, config := range tests {
+		if _, err := pythonBaseProfile(config); err == nil {
+			t.Errorf("接受无效配置：%+v", config)
 		}
 	}
 }
@@ -79,17 +77,15 @@ func TestApplePythonFramework(t *testing.T) {
 
 func TestPythonPackagesDirectory(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("SANDBOX_PYTHON", "/bin/sh")
-	t.Setenv("SANDBOX_PYTHON_READONLY", "")
-	t.Setenv("SANDBOX_PYTHON_PACKAGES", dir)
-	base, err := pythonBaseProfile()
+	config := PythonConfig{Program: "/bin/sh", PackagesDir: dir}
+	base, err := pythonBaseProfile(config)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if slices.Contains(base.ReadOnly, dir) || !slices.Equal(base.Args, []string{"-I", "-S", "-B", sandbox.ScriptFile}) {
 		t.Fatalf("基础配置意外授权预装包：%+v", base)
 	}
-	p, err := withPreinstalled(base)
+	p, err := withPreinstalled(base, config.PackagesDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,25 +97,22 @@ func TestPythonPackagesDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, bad := range []string{"relative", filepath.Join(t.TempDir(), "missing"), plain, "/"} {
-		t.Setenv("SANDBOX_PYTHON_PACKAGES", bad)
-		if _, err := withPreinstalled(base); err == nil {
+		config.PackagesDir = bad
+		if _, err := withPreinstalled(base, config.PackagesDir); err == nil {
 			t.Errorf("接受了无效的依赖目录：%q", bad)
 		}
-		if _, err := pythonBaseProfile(); err != nil {
+		if _, err := pythonBaseProfile(config); err != nil {
 			t.Fatalf("预装目录影响了基础配置：%v", err)
 		}
 	}
-	t.Setenv("SANDBOX_PYTHON_PACKAGES", "")
-	plainProfile, err := withPreinstalled(base)
+	plainProfile, err := withPreinstalled(base, "")
 	if err != nil || !slices.Equal(plainProfile.Args, base.Args) || !slices.Equal(plainProfile.ReadOnly, base.ReadOnly) {
 		t.Fatalf("未配置预装依赖时应使用基础配置：%+v, %v", plainProfile, err)
 	}
 }
 
 func TestScriptWithPackagesIsolatedArgv(t *testing.T) {
-	t.Setenv("SANDBOX_PYTHON_PACKAGES", "")
-	t.Setenv("SANDBOX_PYTHON_READONLY", "")
-	p, err := pythonBaseProfile()
+	p, err := pythonBaseProfile(PythonConfig{})
 	if err != nil {
 		t.Skipf("当前宿主缺少 Python：%v", err)
 	}

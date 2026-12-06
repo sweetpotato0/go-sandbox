@@ -1,4 +1,4 @@
-package main
+package script
 
 import (
 	"bytes"
@@ -33,8 +33,7 @@ func TestInstallProfilePinsOfflineArguments(t *testing.T) {
 	base := sandbox.Profile{Program: "/bin/sh", Args: []string{"script"}, ReadOnly: []string{"/runtime"}, AllowArgs: true, Network: sandbox.NetworkPolicy{Allow: []string{"example.org:443"}}}
 	fixed := []string{"--isolated", "--disable-pip-version-check", "install", "--no-index", "--no-cache-dir", "--only-binary=:all:", "--require-hashes", "--no-compile", "--find-links", realHouse, "--target", "deps", "-r", filepath.Join(realHouse, "requirements.txt")}
 	for _, dir := range []string{"", library} {
-		t.Setenv("SANDBOX_PIP_LIBRARY", dir)
-		p, err := installProfile(base, house)
+		p, err := installProfile(base, house, dir)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -67,18 +66,17 @@ func TestInstallProfilePinsOfflineArguments(t *testing.T) {
 }
 
 func TestInstallProfileChecksDeploymentFiles(t *testing.T) {
-	t.Setenv("SANDBOX_PIP_LIBRARY", "")
 	house := t.TempDir()
 	lock := filepath.Join(house, "requirements.txt")
 	for _, dir := range []string{"", ".", "/", filepath.Join(house, "absent"), house} {
-		if _, err := installProfile(sandbox.Profile{}, dir); err == nil {
+		if _, err := installProfile(sandbox.Profile{}, dir, ""); err == nil {
 			t.Errorf("接受了无效依赖目录：%q", dir)
 		}
 	}
 	if err := os.Mkdir(lock, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := installProfile(sandbox.Profile{}, house); err == nil {
+	if _, err := installProfile(sandbox.Profile{}, house, ""); err == nil {
 		t.Fatal("接受目录作为锁文件")
 	}
 	if err := os.Remove(lock); err != nil {
@@ -88,8 +86,7 @@ func TestInstallProfileChecksDeploymentFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, dir := range []string{"relative", "/", lock, house} {
-		t.Setenv("SANDBOX_PIP_LIBRARY", dir)
-		if _, err := installProfile(sandbox.Profile{}, house); err == nil {
+		if _, err := installProfile(sandbox.Profile{}, house, dir); err == nil {
 			t.Errorf("接受了无效 pip 运行库：%q", dir)
 		}
 	}
