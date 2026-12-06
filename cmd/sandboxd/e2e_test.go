@@ -15,7 +15,8 @@ import (
 	"time"
 )
 
-func TestNativeHTTPJob(t *testing.T) {
+func requireNative(t *testing.T) {
+	t.Helper()
 	switch runtime.GOOS {
 	case "darwin":
 	case "linux":
@@ -25,6 +26,10 @@ func TestNativeHTTPJob(t *testing.T) {
 	default:
 		t.Skip("native execution requires Linux or macOS")
 	}
+}
+
+func TestNativeHTTPJob(t *testing.T) {
+	requireNative(t)
 	work := t.TempDir()
 	if err := os.WriteFile(filepath.Join(work, "test.txt"), []byte("sandboxed output"), 0600); err != nil {
 		t.Fatal(err)
@@ -34,43 +39,7 @@ func TestNativeHTTPJob(t *testing.T) {
 	cat.Program = "/bin/cat"
 	cat.AllowArgs = true
 	cfg.Profiles["check"] = cat
-	configPath := filepath.Join(t.TempDir(), "config")
-	data, err := json.Marshal(cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(configPath, data, 0600); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("SANDBOXD_TOKEN", "native-key")
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	addr := make(chan string, 1)
-	done := make(chan error, 1)
-	go func() {
-		done <- serve(ctx, configPath, func(network, address string) (net.Listener, error) {
-			l, err := net.Listen(network, address)
-			if err == nil {
-				addr <- l.Addr().String()
-			}
-			return l, err
-		})
-	}()
-	var base string
-	select {
-	case a := <-addr:
-		base = "http://" + a
-	case err := <-done:
-		t.Fatalf("server startup: %v", err)
-	case <-ctx.Done():
-		t.Fatal(ctx.Err())
-	}
-	defer func() {
-		cancel()
-		if err := <-done; err != nil {
-			t.Error(err)
-		}
-	}()
+	ctx, base := startTestDaemon(t, cfg)
 	do := func(method, path, b string) (*http.Response, job) {
 		t.Helper()
 		req, err := http.NewRequestWithContext(ctx, method, base+path, strings.NewReader(b))
@@ -110,4 +79,46 @@ func TestNativeHTTPJob(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+}
+
+func startTestDaemon(t *testing.T, cfg settings) (context.Context, string) {
+	t.Helper()
+	configPath := filepath.Join(t.TempDir(), "config")
+	data, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(configPath, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SANDBOXD_TOKEN", "native-key")
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	t.Cleanup(cancel)
+	addr := make(chan string, 1)
+	done := make(chan error, 1)
+	go func() {
+		done <- serve(ctx, configPath, func(network, address string) (net.Listener, error) {
+			l, err := net.Listen(network, address)
+			if err == nil {
+				addr <- l.Addr().String()
+			}
+			return l, err
+		})
+	}()
+	var base string
+	select {
+	case a := <-addr:
+		base = "http://" + a
+	case err := <-done:
+		t.Fatalf("server startup: %v", err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	t.Cleanup(func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	})
+	return ctx, base
 }

@@ -28,6 +28,7 @@ type settings struct {
 	Limits         sandbox.Limits             `json:"limits"`
 	Retain         int                        `json:"retain"`
 	StateFile      string                     `json:"state_file"`
+	Sessions       sessionSettings            `json:"sessions,omitempty"`
 }
 
 func load(path string) (settings, sandbox.Config, error) {
@@ -42,8 +43,8 @@ func load(path string) (settings, sandbox.Config, error) {
 	if err := decodeOne(f, &cfg); err != nil {
 		return cfg, rc, err
 	}
-	if len(cfg.Workspaces) == 0 || len(cfg.Profiles) == 0 || cfg.MaxConcurrent < 1 || cfg.MaxQueued < 0 || cfg.Retain < 1 || cfg.MaxOutputBytes < 1 {
-		return cfg, rc, errors.New("provide workspaces, profiles, a positive concurrency, output and retention limit, and a nonnegative queue length")
+	if len(cfg.Profiles) == 0 || cfg.MaxConcurrent < 1 || cfg.MaxQueued < 0 || cfg.Retain < 1 || cfg.MaxOutputBytes < 1 {
+		return cfg, rc, errors.New("provide profiles, a positive concurrency, output and retention limit, and a nonnegative queue length")
 	}
 	if cfg.MaxConcurrent > int(^uint(0)>>1)-cfg.MaxQueued {
 		return cfg, rc, errors.New("active and queued limits are too large")
@@ -96,6 +97,19 @@ func serve(ctx context.Context, path string, listen func(string, string) (net.Li
 		return err
 	}
 	defer s.close()
+	opts, err := cfg.Sessions.options()
+	if err != nil {
+		return err
+	}
+	s.sessions, err = sandbox.NewManager(runner, opts)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err := s.sessions.Close(); err != nil {
+			log.Printf("closing sessions: %v", err)
+		}
+	}()
 	listener, err := listen("tcp", cfg.Listen)
 	if err != nil {
 		return err

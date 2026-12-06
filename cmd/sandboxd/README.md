@@ -1,6 +1,6 @@
 # sandboxd
 
-Use this HTTP adapter when another process needs to submit, inspect or cancel jobs. A Go service can import the root package directly. The daemon runs one shared Runner. Every holder of the service token has access to every configured profile, workspace and job.
+Use this HTTP adapter when another process needs to run jobs or exchange files with an isolated session. A Go service can import the root package directly. The daemon runs one shared Runner. Every holder of the service token has access to every configured profile, workspace, job and session.
 
 Create a configuration file on the host. Each workspace must already exist. Keep the configuration, the optional state file and their parent directories under operator control, outside all granted workspaces. Set the example path to your own workspace.
 
@@ -37,3 +37,32 @@ curl -i -H "Authorization: Bearer ${SANDBOXD_TOKEN}" \
 - `DELETE /v1/jobs/{id}` requests cancellation and returns `204`. Poll the job to see its final result. A job already ended keeps its result. Evicted and unknown IDs return `404`.
 
 The daemon retains up to `retain` completed jobs in addition to active and queued work. By default, records live in memory. Set `state_file` to a path in a private, existing directory to keep results across restarts. The daemon atomically replaces the snapshot and locks it against concurrent writers. Accepted jobs found during startup become `interrupted` and are never replayed. The duration limit starts when the runner admits work for execution. Set `max_queued` to zero to reject work whenever all execution slots are occupied.
+
+## Sessions
+
+A session starts with a new, empty workspace. Files survive between commands in that session. Sessions are enabled by default and can run with a configuration containing only `profiles`. Jobs still use the operator's named workspaces. All endpoints require the same bearer token.
+
+| Method | Path | Result |
+| --- | --- | --- |
+| POST | `/v1/sessions` | Send an empty body or `{}`. Receive `201`, an opaque ID, its `expires_at` timestamp, and a `Location` header. |
+| GET | `/v1/sessions/{id}` | Read the ID and expiration time. |
+| PUT | `/v1/sessions/{id}/files?path=inputs/data.txt` | Upload raw bytes. Success returns `204` after the complete file replaces its destination. |
+| POST | `/v1/sessions/{id}/exec` | Send `{"profile":"list"}`, optionally with the profile's allowed `args`. Receive the exit code, Base64 output and truncation flag synchronously. |
+| GET | `/v1/sessions/{id}/files?path=inputs/data.txt` | Stream a regular file as raw bytes. Check for a successful body read before accepting the result. |
+| DELETE | `/v1/sessions/{id}` | Cancel any active operation, delete the workspace and return `204`. |
+
+URL-encode the relative file name in the `path` query parameter. File transfers and executions share one slot within a session. An overlapping operation or an exhausted capacity limit returns `429`. The same Runner enforces execution concurrency, deadlines and combined output limits across jobs and sessions. Disconnecting a synchronous client cancels its execution. Uploads and downloads are bounded by 15 and 30 seconds respectively, and end sooner on session expiry or deletion.
+
+To override the defaults, add this object to the daemon configuration. An optional `base_dir` selects an existing operator-controlled parent directory for private workspaces. By default the manager creates its private directory beneath the operating system's temporary directory.
+
+```json
+{
+  "sessions": {
+    "max_sessions": 8,
+    "max_lifetime": "15m",
+    "max_file_bytes": 8388608
+  }
+}
+```
+
+`max_file_bytes` applies per transfer. A host filesystem quota bounds total disk use by commands and uploads. Session IDs last for one daemon process. Graceful shutdown removes its session directory. When `sessions.base_dir` is set, the next manager reclaims marked workspaces of stopped instances and preserves those locked by live managers. Use a local filesystem with flock, a parent owned by the service account and no group or world write access. If omitted, host temporary-directory cleanup handles leftovers after a forced exit. Keep the session parent outside all job workspace grants and configured extra read paths.

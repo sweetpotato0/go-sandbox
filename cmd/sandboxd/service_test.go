@@ -295,7 +295,7 @@ func TestRejectUnusableConfig(t *testing.T) {
 		t.Fatal("missing configuration accepted")
 	}
 	for _, patch := range []map[string]any{
-		{"workspaces": map[string]string{}}, {"workspaces": map[string]string{"relative": "dir"}},
+		{"profiles": map[string]sandbox.Profile{}}, {"workspaces": map[string]string{"relative": "dir"}},
 		{"workspaces": map[string]string{"root": "/"}}, {"workspaces": map[string]string{"missing": filepath.Join(dir, "missing")}},
 		{"max_duration": "0s"}, {"max_queued": -1}, {"max_concurrent": int(^uint(0) >> 1)},
 		{"max_output_bytes": 0}, {"workspaces": map[string]string{"file": path}}, {"unknown": 123},

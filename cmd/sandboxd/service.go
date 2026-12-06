@@ -44,14 +44,16 @@ type storedJob struct {
 }
 
 type service struct {
-	cfg    settings
-	runner executor
-	digest [32]byte
-	mu     sync.Mutex
-	jobs   map[string]storedJob
-	cancel map[string]context.CancelFunc
-	done   sync.WaitGroup
-	closed bool
+	cfg         settings
+	runner      executor
+	sessions    *sandbox.Manager
+	digest      [32]byte
+	mu          sync.Mutex
+	jobs        map[string]storedJob
+	cancel      map[string]context.CancelFunc
+	done        sync.WaitGroup
+	closed      bool
+	sessionRuns int
 }
 
 func newService(cfg settings, token string, runner executor) (*service, error) {
@@ -70,6 +72,9 @@ func (s *service) handler() http.Handler {
 	mux.HandleFunc("POST /v1/jobs", s.submit)
 	mux.HandleFunc("GET /v1/jobs/{id}", s.status)
 	mux.HandleFunc("DELETE /v1/jobs/{id}", s.stop)
+	if s.sessions != nil {
+		s.sessionRoutes(mux)
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		kind, token, _ := strings.Cut(r.Header.Get("Authorization"), " ")
 		got := sha256.Sum256([]byte(token))
@@ -103,6 +108,12 @@ func decodeOne(r io.Reader, out any) error {
 		return errors.New("expected one JSON value")
 	}
 	return nil
+}
+
+// The shared Runner bounds active and queued work across both HTTP APIs.
+// The caller holds s.mu.
+func (s *service) atCapacity() bool {
+	return len(s.cancel)+s.sessionRuns >= s.cfg.MaxConcurrent+s.cfg.MaxQueued
 }
 
 func (s *service) submit(w http.ResponseWriter, r *http.Request) {
@@ -151,24 +162,17 @@ func (s *service) submit(w http.ResponseWriter, r *http.Request) {
 		replyError(w, 400, "unknown_target", "Choose a configured workspace and profile.")
 		return
 	}
-	if len(in.Args) > 0 && !profile.AllowArgs {
+	if code, msg := argError(profile, in.Args); code != "" {
 		s.mu.Unlock()
-		replyError(w, 400, "args_not_allowed", "This profile uses fixed arguments.")
+		replyError(w, 400, code, msg)
 		return
-	}
-	for _, arg := range in.Args {
-		if strings.IndexByte(arg, 0) >= 0 {
-			s.mu.Unlock()
-			replyError(w, 400, "invalid_args", "Arguments must be free of NUL characters.")
-			return
-		}
 	}
 	if s.closed {
 		s.mu.Unlock()
 		replyError(w, 503, "unavailable", "The service is shutting down.")
 		return
 	}
-	if len(s.cancel) >= s.cfg.MaxConcurrent+s.cfg.MaxQueued {
+	if s.atCapacity() {
 		s.mu.Unlock()
 		replyError(w, 429, "queue_full", "All job slots are occupied.")
 		return
