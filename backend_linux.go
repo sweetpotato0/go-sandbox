@@ -4,6 +4,7 @@ package sandbox
 
 import (
 	"context"
+	"debug/elf"
 	"errors"
 	"fmt"
 	"io"
@@ -45,7 +46,7 @@ func platformBackend(l Limits) (backend, error) {
 		if err != nil {
 			return -1, err
 		}
-		return runJail(ctx, jail, in.Profile, cfg, stdout, stderr)
+		return runJail(ctx, jail, in.Profile, cfg, stdout, stderr, in.Proxy)
 	}, nil
 }
 
@@ -120,8 +121,13 @@ rlimit_fsize_type: SOFT
 rlimit_cpu_type: SOFT
 rlimit_as_type: SOFT
 mount { dst: "/" fstype: "tmpfs" options: "size=8m" is_dir: true rw: false nosuid: true nodev: true }
-seccomp_string: "ERRNO(1) { socket, socketpair, SYSCALL[425], mount, pivot_root, ptrace, setns, unshare, open_by_handle_at, bpf } DEFAULT ALLOW"
 `
+
+// This path is outside the writable workspace and scratch mounts.
+const jailLauncher = "/.go-sandbox-net"
+
+const blockedCalls = "socketpair, SYSCALL[425], mount, pivot_root, ptrace, setns, unshare, open_by_handle_at, bpf"
+const tcpSocketRule = "socket(domain, kind, protocol) { domain != 2 || (kind & 15) != 1 || (protocol != 0 && protocol != 6) }"
 
 // nsjail 3.4 recursively binds source trees, but only remounts the top
 // bind read-only. A writable submount cannot be exposed through a read grant.
@@ -145,6 +151,12 @@ func jailConfig(in invocation, l Limits, cgroup string) (string, error) {
 	writable := writableMounts(string(data))
 	var b strings.Builder
 	b.WriteString(jailBase)
+	socketRule := "socket"
+	if in.Proxy != nil {
+		socketRule = tcpSocketRule
+		b.WriteString("iface_no_lo: false\npass_fd: 5\n")
+	}
+	fmt.Fprintf(&b, "seccomp_string: %q\n", "ERRNO(1) { "+socketRule+", "+blockedCalls+" } DEFAULT ALLOW")
 	mount := func(src, dest string, rw bool) {
 		fmt.Fprintf(&b, "mount { src: %s dst: %s is_bind: true rw: %t nosuid: true nodev: true }\n", strconv.Quote(src), strconv.Quote(dest), rw)
 	}
@@ -185,6 +197,9 @@ func jailConfig(in invocation, l Limits, cgroup string) (string, error) {
 		if slices.ContainsFunc(system, func(dir string) bool { return path == dir || strings.HasPrefix(path, dir+"/") }) {
 			continue
 		}
+		if in.Proxy != nil && (path == jailLauncher || strings.HasPrefix(path, jailLauncher+"/")) {
+			return "", fmt.Errorf("path %q is reserved for the Linux launcher", path)
+		}
 		if path == "/workspace" || strings.HasPrefix(path, "/workspace/") || path == "/tmp" || path == "/" {
 			return "", fmt.Errorf("read-only mount %q overlaps a reserved jail path", path)
 		}
@@ -196,11 +211,67 @@ func jailConfig(in invocation, l Limits, cgroup string) (string, error) {
 		}
 		system = append(system, path)
 	}
+	if in.Proxy != nil {
+		helper, err := exec.LookPath("sandbox-net")
+		if err != nil || !filepath.IsAbs(helper) {
+			return "", errors.New("install sandbox-net in the service's trusted PATH")
+		}
+		helper, err = filepath.EvalSymlinks(helper)
+		if err != nil {
+			return "", err
+		}
+		for _, dir := range []string{in.Workspace, in.Scratch} {
+			if helper == dir || strings.HasPrefix(helper, dir+"/") {
+				return "", errors.New("sandbox-net must be outside the writable workspace and scratch")
+			}
+		}
+		// The helper executes before any workload. A static image prevents a
+		// loader or preload hook from a profile grant from running at that point.
+		if err := validateNetLauncher(helper); err != nil {
+			return "", err
+		}
+		mount(helper, jailLauncher, false)
+		for _, ca := range []string{"/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/ca-bundle.pem", "/etc/ssl/cert.pem", "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem"} {
+			if info, err := os.Stat(ca); err == nil && info.Mode().IsRegular() {
+				if err := readOnly(ca); err != nil {
+					return "", err
+				}
+				fmt.Fprintf(&b, "envar: %s\n", strconv.Quote("SSL_CERT_FILE="+ca))
+				break
+			} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+				return "", err
+			}
+		}
+	}
 	if l != (Limits{}) {
 		fmt.Fprintf(&b, "use_cgroupv2: true\ncgroupv2_mount: %s\ncgroup_mem_max: %d\ncgroup_cpu_ms_per_sec: %d\ncgroup_pids_max: %d\n",
 			strconv.Quote(cgroup), l.MemoryBytes, uint64(l.CPUPercent)*10, l.PIDs)
 	}
 	return b.String(), nil
+}
+
+func validateNetLauncher(path string) error {
+	info, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 {
+		return errors.New("sandbox-net must be an executable regular file")
+	}
+	bin, err := elf.Open(path)
+	if err != nil {
+		return fmt.Errorf("sandbox-net must be a static Linux executable: %w", err)
+	}
+	defer bin.Close()
+	if bin.Type != elf.ET_EXEC && bin.Type != elf.ET_DYN {
+		return errors.New("sandbox-net must be an ELF executable")
+	}
+	for _, segment := range bin.Progs {
+		if segment.Type == elf.PT_INTERP {
+			return errors.New("sandbox-net must be built with CGO_ENABLED=0 and linked statically")
+		}
+	}
+	return nil
 }
 
 // An unlinked host file cannot appear through a workspace or read grant that
@@ -217,7 +288,7 @@ func privateJailFile() (*os.File, error) {
 	return f, nil
 }
 
-func runJail(ctx context.Context, jail string, p Profile, cfg string, stdout, stderr io.Writer) (int, error) {
+func runJail(ctx context.Context, jail string, p Profile, cfg string, stdout, stderr io.Writer, proxy *egressProxy) (int, error) {
 	config, err := privateJailFile()
 	if err != nil {
 		return -1, err
@@ -233,7 +304,11 @@ func runJail(ctx context.Context, jail string, p Profile, cfg string, stdout, st
 		return -1, err
 	}
 	defer log.Close()
-	args := []string{"--log_fd", "3", "--config", "/proc/self/fd/4", "--", p.Program}
+	args := []string{"--log_fd", "3", "--config", "/proc/self/fd/4", "--"}
+	if proxy != nil {
+		args = append(args, jailLauncher)
+	}
+	args = append(args, p.Program)
 	cmd := exec.CommandContext(ctx, jail, append(args, p.Args...)...)
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C"}
 	cmd.Stdout, cmd.Stderr = stdout, stderr
@@ -241,7 +316,18 @@ func runJail(ctx context.Context, jail string, p Profile, cfg string, stdout, st
 	// SIGTERM lets the supervisor reap PID 1 and clean its cgroup.
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 	cmd.WaitDelay = 5 * time.Second
-	err = cmd.Run()
+	if proxy == nil {
+		err = cmd.Run()
+	} else {
+		var linkErr error
+		err, linkErr = runWithProxy(ctx, cmd, proxy)
+		if cause := context.Cause(ctx); cause != nil {
+			return -1, cause
+		}
+		if linkErr != nil {
+			return -1, fmt.Errorf("start jailed proxy: %w", linkErr)
+		}
+	}
 	if cause := context.Cause(ctx); cause != nil {
 		return -1, cause
 	}

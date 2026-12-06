@@ -62,7 +62,7 @@ func TestLinuxDistinguishesTaskExitFromIsolationFailure(t *testing.T) {
 			if err := os.WriteFile(tool, []byte("#!/bin/sh\n"+tc.supervisor+"\n"), 0700); err != nil {
 				t.Fatal(err)
 			}
-			code, err := runJail(t.Context(), tool, Profile{Program: "/bin/true"}, "", io.Discard, io.Discard)
+			code, err := runJail(t.Context(), tool, Profile{Program: "/bin/true"}, "", io.Discard, io.Discard, nil)
 			if tc.wantRun && (err != nil || code != 255) || !tc.wantRun && (err == nil || code != -1) {
 				t.Fatalf("code=%d error=%v", code, err)
 			}
