@@ -171,7 +171,8 @@ func TestSessionExpiryReleasesCapacity(t *testing.T) {
 	}
 }
 
-func TestSessionInstallsLockedPackagesOnlyOnce(t *testing.T) {
+func projectExecutor(t *testing.T, cfg script.Config) (*script.Executor, string) {
+	t.Helper()
 	requireBackend(t)
 	pipLibrary := os.Getenv("GO_SANDBOX_TEST_PIP_LIBRARY")
 	if pipLibrary == "" {
@@ -181,7 +182,12 @@ func TestSessionInstallsLockedPackagesOnlyOnce(t *testing.T) {
 	}
 	house := t.TempDir()
 	localWheel(t, house)
-	e := sessionExecutor(t, script.Config{Python: script.PythonConfig{Wheelhouse: house, PipLibrary: pipLibrary}})
+	cfg.Python = script.PythonConfig{Wheelhouse: house, PipLibrary: pipLibrary}
+	return sessionExecutor(t, cfg), house
+}
+
+func TestSessionInstallsLockedPackagesOnlyOnce(t *testing.T) {
+	e, house := projectExecutor(t, script.Config{})
 	s := openSession(t, e)
 	const source = "import demo_greeter\nprint(demo_greeter.message)"
 	if out := runSession(t, s, "python-project", source); out != "from local wheel\n" {
@@ -214,6 +220,51 @@ func TestSessionInstallsLockedPackagesOnlyOnce(t *testing.T) {
 		t.Fatal(err, &artifact)
 	}
 	if out := runSession(t, openSession(t, e), "python-project", source); out != "from local wheel\n" {
+		t.Fatal(out)
+	}
+}
+
+func TestSessionPackageSetupRejectsOccupiedDirectory(t *testing.T) {
+	e, _ := projectExecutor(t, script.Config{})
+	s := openSession(t, e)
+	if _, err := s.WriteFile(t.Context(), "deps/demo_greeter.py", strings.NewReader("message = 'old'")); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	result, err := s.Run(t.Context(), "python-project", "import demo_greeter\nprint(demo_greeter.message)", sandbox.Streams{Stdout: &out})
+	if err == nil || result.ExitCode != -1 || out.Len() != 0 {
+		t.Fatal(result, err, &out)
+	}
+}
+
+func TestSessionCanInstallAfterQueueFull(t *testing.T) {
+	e, _ := projectExecutor(t, script.Config{MaxConcurrent: 1, MaxQueued: -1, MaxSessions: 2})
+	first := openSession(t, e)
+	s := openSession(t, e)
+	started := make(sessionSignal, 1)
+	ended := make(chan error, 1)
+	go func() {
+		_, err := first.Run(t.Context(), "shell", "printf ready; exec /bin/sleep 20", sandbox.Streams{Stdout: started})
+		ended <- err
+	}()
+	select {
+	case <-started:
+	case err := <-ended:
+		t.Fatalf("脚本未启动：%v", err)
+	case <-time.After(8 * time.Second):
+		t.Fatal("等待启动超时")
+	}
+	const source = "import demo_greeter\nprint(demo_greeter.message)"
+	if _, err := s.Run(t.Context(), "python-project", source, sandbox.Streams{}); !errors.Is(err, sandbox.ErrBusy) {
+		t.Fatal(err)
+	}
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-ended; !errors.Is(err, sandbox.ErrClosed) {
+		t.Fatal(err)
+	}
+	if out := runSession(t, s, "python-project", source); out != "from local wheel\n" {
 		t.Fatal(out)
 	}
 }

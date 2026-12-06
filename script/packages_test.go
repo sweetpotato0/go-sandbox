@@ -46,7 +46,7 @@ func TestInstallProfilePinsOfflineArguments(t *testing.T) {
 			grants = append(grants, "/System/Library/CoreServices/SystemVersion.plist")
 		}
 		if dir == "" {
-			if !slices.Equal(p.Args[:start], []string{"-I", "-m", "pip"}) {
+			if start != 5 || !slices.Equal(p.Args[:3], []string{"-I", "-B", "-c"}) || p.Args[4] != "" {
 				t.Fatalf("意外的系统 pip 参数：%q", p.Args)
 			}
 		} else {

@@ -2,6 +2,7 @@ package script
 
 import (
 	"context"
+	"errors"
 	"io"
 	"sync"
 
@@ -48,7 +49,8 @@ func (s *Session) run(ctx context.Context, profile, source string, streams sandb
 	if profile == "python-project" {
 		if !s.installAttempted {
 			s.installErr = installProject(ctx, s.workspace)
-			s.installAttempted = true
+			// 队列满时尚未启动安装，可以等待空位后重试。
+			s.installAttempted = !errors.Is(s.installErr, sandbox.ErrBusy)
 		}
 		if s.installErr != nil {
 			return sandbox.Result{ExitCode: -1}, s.installErr

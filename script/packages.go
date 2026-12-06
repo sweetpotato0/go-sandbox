@@ -27,28 +27,37 @@ func installProfile(python sandbox.Profile, wheelhouse, pipLibrary string) (sand
 	}
 	p := sandbox.Profile{
 		Program:  python.Program,
-		Args:     []string{"-I", "-m", "pip"},
+		Args:     []string{"-I"},
 		ReadOnly: append(slices.Clone(python.ReadOnly), house),
 	}
 	if runtime.GOOS == "darwin" {
 		// pip 用 platform.mac_ver() 获取系统版本，以选择兼容的 wheel。
 		p.ReadOnly = append(p.ReadOnly, "/System/Library/CoreServices/SystemVersion.plist")
 	}
+	// 在持有会话操作锁时独占创建目标；pip 对已有 target 会跳过同名包。
+	const launcher = `import os, runpy, sys
+try:
+    os.mkdir("deps")
+except FileExistsError:
+    sys.exit("python-project requires an unused deps directory")
+library = sys.argv.pop(1)
+if library:
+    sys.path.append(library)
+runpy.run_module("pip", run_name="__main__", alter_sys=True)
+`
+	var library string
 	if pipLibrary != "" {
-		library, err := packageDirectory("PythonConfig.PipLibrary", pipLibrary)
+		library, err = packageDirectory("PythonConfig.PipLibrary", pipLibrary)
 		if err != nil {
 			return sandbox.Profile{}, err
 		}
 		if err := checkPackageFile(filepath.Join(library, "pip", "__main__.py")); err != nil {
 			return sandbox.Profile{}, err
 		}
-		const launcher = `import runpy, sys
-sys.path.append(sys.argv.pop(1))
-runpy.run_module("pip", run_name="__main__", alter_sys=True)
-`
-		p.Args = []string{"-I", "-S", "-B", "-c", launcher, library}
+		p.Args = append(p.Args, "-S")
 		p.ReadOnly = append(p.ReadOnly, library)
 	}
+	p.Args = append(p.Args, "-B", "-c", launcher, library)
 	p.Args = append(p.Args, "--isolated", "--disable-pip-version-check", "install",
 		"--no-index", "--no-cache-dir", "--only-binary=:all:", "--require-hashes", "--no-compile",
 		"--find-links", house, "--target", "deps", "-r", lock)
