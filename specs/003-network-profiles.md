@@ -1,5 +1,0 @@
-# Outbound HTTP and HTTPS by profile
-
-An operator can grant exact destination host:port pairs to a command profile. The empty policy stays offline. Proxy-aware commands can fetch HTTP data or tunnel TLS through CONNECT. The host proxy checks every destination and dials only the permitted authority. Network policy belongs to the Runner profiles, shared by jobs and sessions; clients cannot expand it. Requests to explicitly authorized IPs and private service names are allowed.
-
-Each connected command has a short-lived proxy and bounded concurrent connections. macOS Seatbelt permits connections to that proxy alone. Linux keeps its isolated network namespace; a small trusted launcher makes a listener on jail loopback available to the host proxy, without connecting the workload to the host network. Configuration or isolation failures must stop execution. Verify actual transfers, denials, cancellation, HTTP and library entry points, and publish runnable examples including a deterministic local fixture.

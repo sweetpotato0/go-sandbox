@@ -74,6 +74,59 @@ if result.ExitCode != 0 {
 - **重启**：需要自动清理异常退出遗留的工作区时，配置 `ManagerOptions.BaseDir`，指定服务账号拥有、其他账号不可写的现有目录，使用支持 flock 的本地文件系统。启动时检查目录标记和实例锁，只回收已退出实例的工作区。会话 ID 随进程结束失效。若使用默认系统临时目录，正常退出会清理；进程被强制结束后的残留由宿主临时目录清理策略处理。
 - **隔离范围**：给 base 目录分配独立位置，放在所有外部任务的可写工作区和额外读授权之外。每个 HTTP bearer 的持有者都能访问服务的全部会话；对多个用户开放时，由上层服务绑定用户与会话 ID 并授权。
 
+## 给指定命令开通网络
+
+在服务端为需要联网的 profile 设置 `Network.Allow`。每项都是精确的 `主机:端口`，可以填域名、IPv4 或带方括号的 IPv6。空列表保持断网。下面的配置允许一个命令读取公共 HTTPS 页面，另一个命令向内网服务提交数据：
+
+```go
+runner, err := sandbox.New(sandbox.Config{
+    MaxConcurrent: 1,
+    MaxDuration:   15 * time.Second,
+    Profiles: map[string]sandbox.Profile{
+        "fetch": {
+            Program: "/usr/bin/curl",
+            Args:    []string{"-q", "-fsS", "--max-time", "10", "https://example.com/"},
+            Network: sandbox.NetworkPolicy{Allow: []string{"example.com:443"}},
+        },
+        "submit": {
+            Program: "/usr/bin/curl",
+            Args:    []string{"-q", "-fsS", "--noproxy", "", "--max-time", "10",
+                "--data-binary", "@input.json", "-H", "Content-Type: application/json",
+                "http://orders.internal:8080/import"},
+            Network: sandbox.NetworkPolicy{Allow: []string{"orders.internal:8080"}},
+        },
+    },
+})
+if err != nil {
+    return err
+}
+defer runner.Close()
+```
+
+将 `orders.internal:8080` 换成业务服务进程能解析、连接的地址。在已有会话里用 `session.WriteFile` 上传 `input.json`，再用 `session.Run(ctx, "submit", nil, streams)` 提交。容器中白名单里的 `127.0.0.1` 指运行 Go 服务的网络命名空间。
+
+### 五个可运行的例子
+
+从仓库根目录运行。前三个会自己启动本地 HTTP 服务，后两个需要宿主能访问公网并安装 PEM CA 证书包。
+
+```sh
+cd examples/service
+go run ./network local-get       # 沙箱 GET，本地服务回显
+go run ./network local-post      # 沙箱 POST，本地服务收到 hello
+go run ./network denied          # 未授权端口返回 403，目标收到 0 次请求
+go run ./network https-get       # 校验证书，读取 example.com
+go run ./network https-download  # 下载到工作区，然后用 Session.ReadFile 读回
+```
+
+HTTP API 使用相同的 profile。调用方只需传 `{"profile":"download"}`，目标和权限由服务启动配置决定。[Go 示例源码](examples/service/network/main.go) · [HTTP 会话与异步任务示例](cmd/sandboxd/README.md#network-profiles)
+
+### 连接与授权如何工作
+
+1. `Runner` 取得并发名额后，为这次联网命令创建有独立凭据的 HTTP 代理，把地址写入子进程的 `http_proxy`、`https_proxy` 及大写变量。每次最多同时处理 16 条客户端连接，任务退出或取消时关闭连接。离线命令和等待执行的命令都不启动代理。
+2. macOS Seatbelt 只授权这次代理所在的回环 TCP 端口。联网命令以单进程运行，可以用 `exec` 替换当前程序。依赖子进程的联网工具链需要 Linux 后端。Linux 保留独立网络命名空间，由 `sandbox-net` 在其中监听回环地址，再通过已继承的控制通道把监听描述符交给 Go 服务。业务命令执行前关闭控制通道。目标 DNS 解析和拨号都在运行 Go 服务的网络环境中完成。需要跳过 DNS 搜索后缀时，在请求和授权中使用带末尾点的绝对域名。
+3. 普通 HTTP 按请求目的地转发，HTTPS 使用 CONNECT，由客户端校验服务器证书。连接授权粒度是主机和端口，CONNECT 可以向获准端点传输任意 TCP 数据。路径、HTTP 方法和 TLS 隧道里的内容由目标服务控制。跟随跨站重定向时，下一个目的地也要有授权。
+4. 使用支持 HTTP 代理的客户端。部分客户端会自动直连回环地址，示例用 `curl --noproxy ''` 强制走代理。客户端若依赖系统钥匙串，可以改用显式 PEM CA 文件，并通过 `Profile.ReadOnly` 授权读取。当前接口支持出站代理访问，入站服务发布和通用 UDP 不在支持范围内。
+
 ## 在小容器内执行 Go 测试
 
 服务端确定受信的工具链路径，例如用 `runtime.GOROOT()` 取得当前服务的工具链目录，或在部署配置中指定它。以下 profile 对包的构建并行度和测试并行度都设为 1：
@@ -110,6 +163,7 @@ goTest := sandbox.Profile{
 
 - **macOS** 使用系统的 `/usr/bin/sandbox-exec` 和默认拒绝的 Seatbelt profile。系统运行库、授权工作区、私有临时目录和显式读路径按策略可见，默认禁止网络连接。取消会终止任务所在进程组；自行离开该组的进程不在这项回收保证内。配置硬资源上限会返回 `ErrUnsupportedLimit`。Apple 已将此启动器标记为弃用。
 - **Linux** 需要在受信 PATH 中安装 `nsjail`，宿主允许建立用户、PID、网络和挂载命名空间。工作目录挂载在 `/workspace`，私有临时目录在 `/tmp`；跨平台命令应使用工作目录相对路径。受限容器可能在启动第一个任务时拒绝创建命名空间。每任务硬配额需要宿主委派相应的 cgroup v2 控制器，可用服务环境变量 `SANDBOX_CGROUP_ROOT` 指向已经启用这些控制器的可写委派目录。当前 Linux 后端支持 amd64 和 arm64。
+- **Linux 联网部署** 还需在 Linux 上从仓库根目录执行 `CGO_ENABLED=0 go install ./cmd/sandbox-net`，把该程序所在目录加入服务进程的受信 `PATH`。将它与 `nsjail` 放在部署方控制、所有沙箱工作区之外的位置。缺少辅助程序时联网任务启动失败。容器继续沿用外层网络路由、DNS 和资源限额。
 - 两端都使用独立的子进程环境。主服务持有的环境变量不会整份传入。通过固定 profile 授权的程序、工具链和工作区属于部署方选择的信任范围。
 
 需要远程提交时，可启动使用同一个 Runner 的 [HTTP 服务](cmd/sandboxd/README.md)。直接导入库时只需根包。
@@ -121,4 +175,4 @@ go test -race ./...
 go vet ./...
 ```
 
-Linux 平台测试在找到 nsjail 时运行实际命令。用于发布的 Linux 执行机应安装它并运行完整测试，在真实部署配置下验证命名空间和所需的 cgroup 配额。
+Linux 完整测试需要 `nsjail`、`sandbox-net`、`/usr/bin/curl` 和允许创建命名空间的测试进程。需要验证 cgroup 硬配额时，把 `SANDBOX_TEST_CGROUP_ROOT` 指向专用于测试的 cgroup v2 委派目录。
