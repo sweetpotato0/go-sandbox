@@ -49,8 +49,10 @@ func (s *Session) run(ctx context.Context, profile, source string, streams sandb
 	if profile == "python-project" {
 		if !s.installAttempted {
 			s.installErr = installProject(ctx, s.workspace)
-			// 队列满时尚未启动安装，可以等待空位后重试。
-			s.installAttempted = !errors.Is(s.installErr, sandbox.ErrBusy)
+			// 取消可能发生在排队或启动途中。下次尝试先独占创建 deps，
+			// 已经开始安装的会话因此不会使用或覆盖部分安装的依赖。
+			s.installAttempted = !errors.Is(s.installErr, sandbox.ErrBusy) &&
+				!errors.Is(s.installErr, context.Canceled) && !errors.Is(s.installErr, context.DeadlineExceeded)
 		}
 		if s.installErr != nil {
 			return sandbox.Result{ExitCode: -1}, s.installErr

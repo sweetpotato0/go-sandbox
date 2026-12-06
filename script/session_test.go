@@ -238,7 +238,16 @@ func TestSessionPackageSetupRejectsOccupiedDirectory(t *testing.T) {
 }
 
 func TestSessionCanInstallAfterQueueFull(t *testing.T) {
-	e, _ := projectExecutor(t, script.Config{MaxConcurrent: 1, MaxQueued: -1, MaxSessions: 2})
+	checkInstallRetry(t, -1, sandbox.ErrBusy)
+}
+
+func TestSessionCanInstallAfterQueueTimeout(t *testing.T) {
+	checkInstallRetry(t, 1, context.DeadlineExceeded)
+}
+
+func checkInstallRetry(t *testing.T, maxQueued int, want error) {
+	t.Helper()
+	e, _ := projectExecutor(t, script.Config{MaxConcurrent: 1, MaxQueued: maxQueued, MaxSessions: 2})
 	first := openSession(t, e)
 	s := openSession(t, e)
 	started := make(sessionSignal, 1)
@@ -255,7 +264,9 @@ func TestSessionCanInstallAfterQueueFull(t *testing.T) {
 		t.Fatal("等待启动超时")
 	}
 	const source = "import demo_greeter\nprint(demo_greeter.message)"
-	if _, err := s.Run(t.Context(), "python-project", source, sandbox.Streams{}); !errors.Is(err, sandbox.ErrBusy) {
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	if _, err := s.Run(ctx, "python-project", source, sandbox.Streams{}); !errors.Is(err, want) {
 		t.Fatal(err)
 	}
 	if err := first.Close(); err != nil {
