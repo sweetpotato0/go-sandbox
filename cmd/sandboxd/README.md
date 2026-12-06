@@ -66,3 +66,51 @@ To override the defaults, add this object to the daemon configuration. An option
 ```
 
 `max_file_bytes` applies per transfer. A host filesystem quota bounds total disk use by commands and uploads. Session IDs last for one daemon process. Graceful shutdown removes its session directory. When `sessions.base_dir` is set, the next manager reclaims marked workspaces of stopped instances and preserves those locked by live managers. Use a local filesystem with flock, a parent owned by the service account and no group or world write access. If omitted, host temporary-directory cleanup handles leftovers after a forced exit. Keep the session parent outside all job workspace grants and configured extra read paths.
+
+## Network profiles
+
+The operator sets the exact host and port in a profile's `Network.Allow`. An empty allowlist runs the command offline. The same profile works with jobs and sessions. The example below downloads a public page using the system curl and a read-only PEM bundle. Replace the two occurrences of `/etc/ssl/cert.pem` with the canonical bundle path on your host (for example `/etc/ssl/certs/ca-certificates.crt` on Debian).
+
+```json
+{
+  "workspaces": {"demo": "/absolute/path/to/workspace"},
+  "profiles": {
+    "download": {
+      "Program": "/usr/bin/curl",
+      "Args": [
+        "-q", "--fail", "--silent", "--show-error", "--noproxy", "",
+        "--connect-timeout", "5", "--max-time", "12", "--max-filesize", "65536",
+        "--cacert", "/etc/ssl/cert.pem", "--output", "page.html", "https://example.com/"
+      ],
+      "ReadOnly": ["/etc/ssl/cert.pem"],
+      "Network": {"Allow": ["example.com:443"]}
+    }
+  },
+  "max_duration": "15s",
+  "max_output_bytes": 65536,
+  "sessions": {"max_file_bytes": 65536}
+}
+```
+
+Start sandboxd with this configuration. These client examples require curl and jq.
+
+```sh
+base=http://127.0.0.1:8090
+auth="Authorization: Bearer ${SANDBOXD_TOKEN}"
+session=$(curl -fsS -H "$auth" -X POST "$base/v1/sessions" | jq -er .id)
+curl -fsS -H "$auth" -H 'Content-Type: application/json' \
+  -d '{"profile":"download"}' "$base/v1/sessions/$session/exec" \
+  | jq -e '.exit_code == 0 and (.truncated | not)' &&
+  curl -fsS -H "$auth" "$base/v1/sessions/$session/files?path=page.html"
+curl -fsS -H "$auth" -X DELETE "$base/v1/sessions/$session"
+```
+
+Submit an asynchronous job to save the page in the operator's `demo` workspace. A `202` response confirms submission. Poll the returned job ID until `state` is terminal and check that `exit_code` is zero.
+
+```sh
+job=$(curl -fsS -H "$auth" -H 'Content-Type: application/json' \
+  -d '{"workspace":"demo","profile":"download"}' "$base/v1/jobs" | jq -er .id)
+curl -fsS -H "$auth" "$base/v1/jobs/$job" | jq
+```
+
+The API accepts the profile name. The daemon rejects a request containing a network policy. For a repeatable local origin, including POST and a denied destination, run the [embedded Go examples](../../examples/service/network/README.md).
