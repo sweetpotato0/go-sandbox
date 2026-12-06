@@ -466,3 +466,29 @@ func testCleanupRoot(t *testing.T, path string) *os.Root {
 	})
 	return root
 }
+
+func TestCleanupPermissionFailureCanBeRetried(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("需要无特权用户来检查目录权限")
+	}
+	for _, mode := range []os.FileMode{0, 0400} {
+		parent := t.TempDir()
+		child := filepath.Join(parent, "child")
+		if err := os.Mkdir(child, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(parent, mode); err != nil {
+			t.Fatal(err)
+		}
+		err := removeManagedDir(child)
+		if restore := os.Chmod(parent, 0700); restore != nil {
+			t.Fatal(restore)
+		}
+		if !errors.Is(err, os.ErrPermission) {
+			t.Fatalf("mode %o: %v", mode, err)
+		}
+		if err := removeManagedDir(child); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
