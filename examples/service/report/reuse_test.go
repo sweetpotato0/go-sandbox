@@ -1,0 +1,37 @@
+package main
+
+import (
+	"errors"
+	"io"
+	"strings"
+	"testing"
+	"testing/iotest"
+
+	"example.com/go-sandbox"
+	"example.com/go-sandbox/script"
+)
+
+func TestSharedExecutorAndFiles(t *testing.T) {
+	e, err := script.New(script.Config{MaxSessions: 1, Python: script.PythonConfig{Builtins: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	occupied, err := e.NewSession(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeReport(t.Context(), e, strings.NewReader("[]"), io.Discard); !errors.Is(err, sandbox.ErrSessionCapacity) {
+		t.Fatal(err)
+	}
+	if err := occupied.Close(); err != nil {
+		t.Fatal(err)
+	}
+	broken := errors.New("读取订单失败")
+	if err := writeReport(t.Context(), e, iotest.ErrReader(broken), io.Discard); !errors.Is(err, broken) {
+		t.Fatal(err)
+	}
+	if err := writeReport(t.Context(), e, strings.NewReader("[]"), io.Discard); err != nil {
+		t.Fatal(err)
+	}
+}

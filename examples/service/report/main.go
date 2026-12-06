@@ -35,6 +35,11 @@ func report(ctx context.Context, orders io.Reader, dst io.Writer) (err error) {
 	}
 	defer func() { err = errors.Join(err, e.Close()) }()
 
+	return writeReport(ctx, e, orders, dst)
+}
+
+// 一个业务进程可以将同一个执行器传给所有请求。
+func writeReport(ctx context.Context, e *script.Executor, orders io.Reader, dst io.Writer) (err error) {
 	s, err := e.NewSession(ctx)
 	if err != nil {
 		return err
