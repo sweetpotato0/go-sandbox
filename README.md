@@ -65,7 +65,7 @@ if result.ExitCode != 0 {
 // stdout.String() 为 "10\n"。输出被截断时，result.Truncated 为 true。
 ```
 
-`shell` 使用 `/bin/sh`。`python` 使用标准库，也可以通过 `script.PythonConfig.PackagesDir` 读取预装的共享依赖。`python-project` 使用 `script.PythonConfig.Wheelhouse` 中的 wheel 和带哈希的锁文件，每次在私有工作区离线安装后执行。服务可复用同一个执行器，退出时检查 `Close()` 的返回值。默认同时执行 1 条命令，允许 2 条排队，每条命令限时 15 秒。源码上限和标准输出与标准错误的合计上限各为 64 KiB。
+`shell` 使用 `/bin/sh`。`python` 使用标准库，也可以通过 `PythonConfig.PackagesDir` 读取预装的共享依赖。`python-project` 从 `PythonConfig.Wheelhouse` 读取 wheel 和带哈希的锁文件，在每个工作区首次使用时离线安装。一个 Go 服务可以共用一个执行器，默认同时运行 1 条命令，允许 2 条排队，每条限时 15 秒。源码上限和两路输出的合计上限各为 64 KiB。
 
 命令行示例从标准输入读取源码，也可以直接重定向已有的脚本文件。
 
@@ -76,6 +76,23 @@ printf '%s\n' 'echo hello' | go run ./runscript shell
 ```
 
 [解释器配置、两种依赖安装方式与部署示例](examples/service/runscript/README.md)
+
+### 同一业务任务连续执行 Python 和 Shell
+
+业务服务启动时设置 `script.PythonConfig{Builtins: true}`，两种 Python 模式即可直接导入 `jmespath` 查询 JSON，或导入 `tabulate` 生成表格。这两个纯 Python wheel 共约 54 KiB，随 Go 程序分发，同一个执行器下的会话共享只读副本。执行机需要支持 zlib 的 Python 3.9 或以上版本。[版本、校验值和许可证](script/builtinwheels/README.md)
+
+每个任务用 `e.NewSession(ctx)` 创建会话。先用 `s.WriteFile` 上传输入，再用 `s.Run(ctx, "python", source, streams)` 或 `s.Run(ctx, "shell", source, streams)` 依次执行上游给出的源码。每一步检查 `err` 和 `result.ExitCode`，最后用 `s.ReadFile` 取回产物并调用 `s.Close()`。各步共享工作区文件，每次执行都使用新进程。
+
+订单报表示例从标准输入接收 JSON。Python 筛选已付款订单并生成表格，Shell 添加标题，Go 从同一工作区读回 Markdown。可在仓库根目录运行：
+
+```sh
+cd examples/service
+printf '%s\n' '[{"id":"A17","paid":true,"total":30},{"id":"B42","paid":false,"total":90}]' | go run ./report
+```
+
+输出只包含订单 `A17`。[完整 Go 接入示例](examples/service/report/main.go)
+
+同一会话一次接受一个操作，重叠调用返回 `sandbox.ErrBusy`。`MaxSessions` 可独立限制工作区数量，默认等于命令并发数加排队名额。`MaxLifetime` 默认 15 分钟，从会话创建时计算。`MaxFileBytes` 限制单次传输，默认 8 MiB。执行器使用工作区根目录的 `script` 写入当前源码，`python-project` 使用 `deps/` 存放本会话依赖，请将业务文件写在其他路径。服务退出时调用 `e.Close()` 并检查清理错误。
 
 ## 托管一个完整的沙箱会话
 

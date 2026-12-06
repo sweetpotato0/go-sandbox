@@ -125,6 +125,16 @@ func TestDeploymentEnvironment(t *testing.T) {
 	}
 }
 
+func TestBundledPythonCLI(t *testing.T) {
+	requireBackend(t)
+	t.Setenv("SANDBOX_PYTHON_BUILTINS", "1")
+	var out, diag bytes.Buffer
+	code, err := run(t.Context(), []string{"python"}, strings.NewReader("import jmespath\nprint(jmespath.search('v', {'v': 19}))"), &out, &diag)
+	if err != nil || code != 0 || out.String() != "19\n" {
+		t.Fatalf("exit=%d stdout=%q stderr=%q error=%v", code, &out, &diag, err)
+	}
+}
+
 func TestResultTruncation(t *testing.T) {
 	var diag bytes.Buffer
 	code, err := report(sandbox.Result{ExitCode: 7, Truncated: true}, &diag)

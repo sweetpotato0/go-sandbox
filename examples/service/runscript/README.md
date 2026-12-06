@@ -46,7 +46,24 @@ result, err := e.Run(ctx, "python-project", source, sandbox.Streams{
 })
 ```
 
-库通过 `error` 返回启动、依赖安装、取消和超时错误。执行完成后，使用 `result.ExitCode` 判断脚本是否成功，使用 `result.Truncated` 检查输出是否完整。服务关闭时应检查 `e.Close()` 返回的错误。每次运行会创建独立工作区，并在结束时回收。若需取回生成的文件，可用 `Manager.Create` 创建会话，在 `Session.Run` 后用 `Session.ReadFile` 读取，再调用 `Session.Close`。[会话与文件接口](../../../README.md#托管一个完整的沙箱会话)
+库通过 `error` 返回启动、依赖安装、取消和超时错误。执行完成后，使用 `result.ExitCode` 判断脚本是否成功，使用 `result.Truncated` 检查输出是否完整。服务关闭时应检查 `e.Close()` 返回的错误。`e.Run` 会在返回前回收工作区。若要保留文件供下一段脚本使用，调用 `e.NewSession(ctx)`，通过会话运行多段源码，用 `ReadFile` 读取产物并 `Close`。[跨 Python 与 Shell 的报表示例](../report/main.go)
+
+## 直接导入内置库
+
+服务设置 `script.PythonConfig{Builtins: true}` 后，普通 Python 脚本和带项目依赖的脚本都可以导入以下两个模块。命令行示例用环境变量开启。执行时无需联网或安装 pip。
+
+```sh
+SANDBOX_PYTHON_BUILTINS=1 "$demo_bin" python <<'PYTHON'
+import jmespath
+from tabulate import tabulate
+
+jobs = [{"name": "export", "done": True}, {"name": "sync", "done": False}]
+names = jmespath.search("[?done].name", jobs)
+print(tabulate([[name] for name in names], headers=["Finished"], tablefmt="github"))
+PYTHON
+```
+
+输出表格包含一行 `export`。开启内置库需要可加载 zlib 的 Python 3.9 或以上版本。[内置包版本和许可证](../../../script/builtinwheels/README.md)
 
 ## 准备 Python 依赖
 
@@ -81,7 +98,7 @@ PYTHON
 
 运行结果为 `True`。正式部署时，将包放在工作区之外的镜像目录或管理员维护的只读卷中。Python 按标准库优先的顺序搜索模块。需要在初始化时执行 `.pth` 文件或加载额外动态库的包，还需相应的运行时配置。
 
-### 每次执行时离线安装
+### 在工作区首次使用时离线安装
 
 将 wheel 与 `requirements.txt` 放在管理员维护的目录中，并将 `SANDBOX_WHEELHOUSE` 指向该目录。Linux 上启动 nsjail 的进程需要能够遍历父目录，并读取 wheel 和锁文件。此模式需要当前解释器可以加载 pip。
 
@@ -94,16 +111,19 @@ PYTHON
 
 执行器在私有会话内调用 pip，使用 `--no-index --only-binary=:all: --require-hashes` 从本地安装到 `deps/`，然后执行源码并输出 `True`。缺少 wheel 或哈希不匹配时，执行器会在启动脚本前返回安装错误。会话关闭时一并回收工作区和安装的依赖。[安装实现](../../../script/packages.go)
 
+每次运行命令行示例或调用 `e.Run` 都会创建新会话。业务服务通过 `e.NewSession(ctx)` 连续运行多段 `python-project` 源码时，成功安装一次即可复用。如果 pip 安装失败，同一会话仍可读回文件；修复依赖后创建新会话重试。内置包默认关闭，启用后，部署方提供的同名包优先。
+
 ## 部署参数
 
 命令行示例从环境变量构造 `script.PythonConfig`。使用 Go 库时，直接设置下表中的字段。
 
 | 命令行环境变量 | Go 字段 | 用途 |
 | --- | --- | --- |
+| `SANDBOX_PYTHON_BUILTINS` | `Builtins` | 设为 `1` 启用随 Go 库分发的 jmespath 和 tabulate。 |
 | `SANDBOX_PYTHON` | `Program` | 受信 Python 可执行文件的绝对路径。Linux 默认使用 `/usr/bin/python3`，macOS 自动查找 Xcode 或 Command Line Tools 的 Python framework。 |
 | `SANDBOX_PYTHON_READONLY` | `ReadOnly` | 解释器需要的额外只读路径。命令行在 Linux 和 macOS 上使用冒号分隔，Go API 使用字符串切片。自定义 Python 时按其安装布局授权标准库和动态库。 |
 | `SANDBOX_PYTHON_PACKAGES` | `PackagesDir` | 预装依赖的绝对目录，供 `python` 模式读取。 |
 | `SANDBOX_WHEELHOUSE` | `Wheelhouse` | 含 wheel 和带哈希的 `requirements.txt` 的受信绝对目录，供 `python-project` 离线安装依赖。 |
-| `SANDBOX_PIP_LIBRARY` | `PipLibrary` | 可选。指定含 `pip/__main__.py` 的专用绝对目录，用于安装阶段。默认通过当前解释器的 `-I -m pip` 加载 pip。 |
+| `SANDBOX_PIP_LIBRARY` | `PipLibrary` | 可选。指定含 `pip/__main__.py` 的专用绝对目录，用于安装阶段。默认使用当前解释器在隔离模式下可导入的 pip。 |
 
 这些执行模式默认断网。部署方选择解释器和只读授权，子进程使用独立环境。默认并发数为 1，队列容量为 2。每条命令最多执行 15 秒，源码和两路输出合计分别限于 64 KiB。`python-project` 的安装阶段和执行阶段各使用一次命令预算。Linux 部署可通过 cgroup v2 限制 CPU、内存和进程数，并用卷配额限制磁盘。例如，委派相应控制器后，可配置 `sandbox.Limits{CPUPercent: 50, MemoryBytes: 256 << 20, PIDs: 32}`。macOS 后端不支持这些硬配额，取消离线任务时按进程组回收。[平台和资源限制](../../../README.md#平台后端)

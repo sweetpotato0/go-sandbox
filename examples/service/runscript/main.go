@@ -20,6 +20,7 @@ const sourceLimit = 64 << 10
 func configFromEnvironment() script.Config {
 	return script.Config{Python: script.PythonConfig{
 		Program:     os.Getenv("SANDBOX_PYTHON"),
+		Builtins:    os.Getenv("SANDBOX_PYTHON_BUILTINS") == "1",
 		ReadOnly:    filepath.SplitList(os.Getenv("SANDBOX_PYTHON_READONLY")),
 		PackagesDir: os.Getenv("SANDBOX_PYTHON_PACKAGES"),
 		Wheelhouse:  os.Getenv("SANDBOX_WHEELHOUSE"),
