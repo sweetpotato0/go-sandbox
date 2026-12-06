@@ -141,6 +141,7 @@ type Session struct {
 	active       chan struct{}
 	closing      sync.Mutex
 	removed      bool
+	cleanup      CleanupFailure // 由 manager.mu 保护。
 }
 
 func (s *Session) ID() string           { return s.id }
@@ -209,7 +210,7 @@ func (s *Session) Close() error {
 		<-active
 	}
 	if err := removeManagedDir(s.path); err != nil {
-		return fmt.Errorf("remove session workspace: %w", err)
+		return s.recordCleanupFailure(fmt.Errorf("remove session workspace: %w", err))
 	}
 	s.manager.mu.Lock()
 	delete(s.manager.sessions, s.id)
