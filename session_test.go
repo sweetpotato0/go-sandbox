@@ -1,0 +1,175 @@
+package sandbox
+
+import (
+	"context"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"sync"
+	"testing"
+	"time"
+)
+
+func managerFixture(t *testing.T, opts ManagerOptions, run backend) (*Manager, *Runner) {
+	t.Helper()
+	if run == nil {
+		run = func(context.Context, invocation, io.Writer, io.Writer) (int, error) { return 0, nil }
+	}
+	r := testRunner(t, testConfig(), run)
+	m, err := NewManager(r, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := m.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	return m, r
+}
+func TestSessionCapacityAndCleanup(t *testing.T) {
+	base := t.TempDir()
+	m, r := managerFixture(t, ManagerOptions{BaseDir: base, MaxSessions: 1}, nil)
+	a, err := m.Create(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.ID() == "" || !a.ExpiresAt().After(time.Now()) {
+		t.Fatal("invalid metadata")
+	}
+	if got, err := m.Lookup(a.ID()); err != nil || got != a {
+		t.Fatal(err)
+	}
+	if _, err := m.Create(t.Context()); !errors.Is(err, ErrBusy) {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(a.path); err != nil || info.Mode().Perm() != 0700 {
+		t.Fatal(info, err)
+	}
+	if err := a.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(a.path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	if _, err := m.Lookup(a.ID()); !errors.Is(err, ErrNotFound) {
+		t.Fatal(err)
+	}
+	if err := a.Close(); err != nil {
+		t.Fatal(err)
+	}
+	b, err := m.Create(t.Context())
+	if err != nil || b.ID() == a.ID() {
+		t.Fatal(err)
+	}
+	if err := m.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.Run(t.Context(), "task", nil, Streams{}); !errors.Is(err, ErrClosed) {
+		t.Fatal(err)
+	}
+	if _, err := m.Create(t.Context()); !errors.Is(err, ErrClosed) {
+		t.Fatal(err)
+	}
+	if _, err := m.Lookup(b.ID()); !errors.Is(err, ErrClosed) {
+		t.Fatal(err)
+	}
+	// The caller still owns its runner after the manager closes.
+	if _, err := r.Run(t.Context(), Request{Workspace: base, Profile: "task"}, Streams{}); err != nil {
+		t.Fatal(err)
+	}
+}
+func TestSessionExpirationCancelsWork(t *testing.T) {
+	started := make(chan struct{})
+	m, _ := managerFixture(t, ManagerOptions{MaxLifetime: 200 * time.Millisecond}, func(ctx context.Context, _ invocation, _, _ io.Writer) (int, error) {
+		close(started)
+		<-ctx.Done()
+		return -1, ctx.Err()
+	})
+	s, err := m.Create(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { _, err := s.Run(t.Context(), "task", nil, Streams{}); done <- err }()
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("task did not start")
+	}
+	if _, err := s.Run(t.Context(), "task", nil, Streams{}); !errors.Is(err, ErrBusy) {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if !errors.Is(err, ErrClosed) {
+			t.Fatal(err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("expiry failed to interrupt task")
+	}
+	deadline := time.Now().Add(time.Second)
+	for {
+		_, err := os.Stat(s.path)
+		if errors.Is(err, os.ErrNotExist) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("expired workspace still present", err)
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if _, err := m.Lookup(s.ID()); !errors.Is(err, ErrNotFound) {
+		t.Fatal(err)
+	}
+}
+func TestManagerRaces(t *testing.T) {
+	m, _ := managerFixture(t, ManagerOptions{}, nil)
+	var group sync.WaitGroup
+	for i := 0; i < 20; i++ {
+		group.Add(1)
+		go func() {
+			defer group.Done()
+			s, err := m.Create(t.Context())
+			if err != nil {
+				if !errors.Is(err, ErrBusy) && !errors.Is(err, ErrClosed) {
+					t.Error(err)
+				}
+				return
+			}
+			_, _ = m.Lookup(s.ID())
+			_, _ = s.Run(t.Context(), "task", nil, Streams{})
+			if err := s.Close(); err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+	if err := m.Close(); err != nil {
+		t.Fatal(err)
+	}
+	group.Wait()
+}
+func TestManagerInvalidOptions(t *testing.T) {
+	r := testRunner(t, testConfig(), func(context.Context, invocation, io.Writer, io.Writer) (int, error) { return 0, nil })
+	for _, o := range []ManagerOptions{{MaxSessions: -1}, {MaxLifetime: -1}, {MaxFileBytes: -1}, {BaseDir: "."}, {BaseDir: filepath.Join(t.TempDir(), "missing")}} {
+		if m, err := NewManager(r, o); err == nil {
+			m.Close()
+			t.Fatal(o)
+		}
+	}
+	if m, err := NewManager(nil, ManagerOptions{}); err == nil {
+		m.Close()
+		t.Fatal("nil runner accepted")
+	}
+	m, err := NewManager(r, ManagerOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := m.Create(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+}
