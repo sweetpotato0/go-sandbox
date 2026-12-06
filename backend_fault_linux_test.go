@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -58,9 +59,9 @@ func TestLinuxMountPreparationFailure(t *testing.T) {
 	h.stat = func(string) (os.FileInfo, error) { return nil, syscall.EACCES }
 	assert(h, syscall.EACCES)
 	dir := t.TempDir()
-	executable, err := os.Executable()
+	executable, err := exec.LookPath("sandbox-net")
 	if err != nil {
-		t.Fatal(err)
+		t.Skip("联网挂载测试需要部署用静态 sandbox-net")
 	}
 	helper := filepath.Join(dir, "sandbox-net")
 	if err := os.Symlink(executable, helper); err != nil {
