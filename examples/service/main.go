@@ -1,11 +1,12 @@
-// This service uses the local Go module and writes the task's output to its caller.
+// This independent service keeps a private sandbox workspace between commands.
 package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
+	"strings"
 	"time"
 
 	"example.com/go-sandbox"
@@ -18,29 +19,40 @@ func main() {
 	}
 }
 
-func run(ctx context.Context) error {
-	r, err := sandbox.New(sandbox.Config{
-		Profiles:      map[string]sandbox.Profile{"read-input": {Program: "/bin/cat", Args: []string{"input.txt"}}},
+func run(ctx context.Context) (err error) {
+	runner, err := sandbox.New(sandbox.Config{
+		Profiles: map[string]sandbox.Profile{
+			"prepare": {Program: "/bin/cp", Args: []string{"input.txt", "output.txt"}},
+			"verify":  {Program: "/bin/cat", Args: []string{"output.txt"}},
+		},
 		MaxConcurrent: 1, MaxQueued: 4, MaxDuration: 5 * time.Second,
 	})
 	if err != nil {
 		return err
 	}
-	defer r.Close()
-	dir, err := os.MkdirTemp("", "sandbox-example-")
+	defer runner.Close()
+	manager, err := sandbox.NewManager(runner, sandbox.ManagerOptions{MaxSessions: 2})
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(dir)
-	if err := os.WriteFile(filepath.Join(dir, "input.txt"), []byte("hello from the embedded sandbox\n"), 0600); err != nil {
-		return err
-	}
-	result, err := r.Run(ctx, sandbox.Request{Workspace: dir, Profile: "read-input"}, sandbox.Streams{Stdout: os.Stdout, Stderr: os.Stderr})
+	defer func() { err = errors.Join(err, manager.Close()) }()
+	session, err := manager.Create(ctx)
 	if err != nil {
 		return err
 	}
-	if result.ExitCode != 0 {
-		return fmt.Errorf("read-input exited with code %d", result.ExitCode)
+	defer func() { err = errors.Join(err, session.Close()) }()
+	if _, err = session.WriteFile(ctx, "input.txt", strings.NewReader("hello from the embedded sandbox\n")); err != nil {
+		return err
 	}
-	return nil
+	for _, profile := range []string{"prepare", "verify"} {
+		result, err := session.Run(ctx, profile, nil, sandbox.Streams{Stderr: os.Stderr})
+		if err != nil {
+			return err
+		}
+		if result.ExitCode != 0 {
+			return fmt.Errorf("%s exited with code %d", profile, result.ExitCode)
+		}
+	}
+	_, err = session.ReadFile(ctx, "output.txt", os.Stdout)
+	return err
 }
