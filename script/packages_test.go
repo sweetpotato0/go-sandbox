@@ -2,6 +2,7 @@ package script
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"os"
 	"os/exec"
@@ -10,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"example.com/go-sandbox"
 )
@@ -155,5 +157,37 @@ func TestPackageSessionCleanupAndErrors(t *testing.T) {
 		if err := next.Close(); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestInstallationTimeoutIncludesBoundedStderr(t *testing.T) {
+	if runtime.GOOS == "linux" {
+		if _, err := exec.LookPath("nsjail"); err != nil {
+			t.Skip("需要 nsjail")
+		}
+	}
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+		t.Skip("需要 Linux 或 macOS")
+	}
+	cfg := sandbox.Config{MaxOutputBytes: 8, MaxDuration: 600 * time.Millisecond, Profiles: map[string]sandbox.Profile{
+		"install-project": {Program: "/bin/sh", Args: []string{"-c", "printf 'progress-too-long' >&2; exec /bin/sleep 5"}},
+	}}
+	r, err := sandbox.New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	m, err := sandbox.NewManager(r, sandbox.ManagerOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	s, err := m.Create(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = installProject(t.Context(), s)
+	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "progress") || strings.Contains(err.Error(), "too-long") || !strings.Contains(err.Error(), "截断") {
+		t.Fatal(err)
 	}
 }

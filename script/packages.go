@@ -193,18 +193,18 @@ func checkPackageFile(name string) error {
 func installProject(ctx context.Context, session *sandbox.Session) (time.Duration, error) {
 	var diag bytes.Buffer
 	installed, err := session.Run(ctx, "install-project", nil, sandbox.Streams{Stderr: &diag})
-	if err != nil {
-		return installed.QueueDuration, fmt.Errorf("运行项目依赖安装：%w", err)
+	if err == nil && installed.ExitCode == 0 {
+		return installed.QueueDuration, nil
 	}
-	if installed.ExitCode != 0 {
-		detail := fmt.Sprintf("项目依赖安装失败（pip 退出码 %d）", installed.ExitCode)
-		if msg := strings.TrimSpace(diag.String()); msg != "" {
-			detail += "\n" + msg
-		}
-		if installed.Truncated {
-			detail += "\n安装输出已截断"
-		}
-		return installed.QueueDuration, errors.New(detail)
+	if err == nil {
+		err = fmt.Errorf("pip 退出码 %d", installed.ExitCode)
 	}
-	return installed.QueueDuration, nil
+	diagnostic := strings.TrimSpace(diag.String())
+	if installed.Truncated {
+		diagnostic += "\n安装输出已截断"
+	}
+	if diagnostic != "" {
+		err = fmt.Errorf("%w\n%s", err, diagnostic)
+	}
+	return installed.QueueDuration, fmt.Errorf("项目依赖安装失败：%w", err)
 }
