@@ -3,6 +3,7 @@ package script
 import (
 	"embed"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -22,29 +23,37 @@ type pythonBuiltins struct {
 	removed bool
 }
 
-func preparePythonBuiltins() (*pythonBuiltins, error) {
-	entries, err := builtinWheels.ReadDir("builtinwheels")
-	if err != nil {
-		return nil, err
-	}
+func preparePythonBuiltins(source fs.FS) (*pythonBuiltins, error) {
 	dir, err := os.MkdirTemp("", "go-sandbox-wheels-")
 	if err != nil {
 		return nil, err
 	}
 	b := &pythonBuiltins{dir: dir}
+	if err := b.copyWheels(source); err != nil {
+		return nil, errors.Join(err, b.close())
+	}
+	return b, nil
+}
+
+// 将构建时打包的 wheel 快照写入执行器专属目录。
+func (b *pythonBuiltins) copyWheels(source fs.FS) error {
+	entries, err := fs.ReadDir(source, "builtinwheels")
+	if err != nil {
+		return err
+	}
 	for _, entry := range entries {
 		name := entry.Name()
-		data, err := builtinWheels.ReadFile("builtinwheels/" + name)
+		data, err := fs.ReadFile(source, "builtinwheels/"+name)
 		if err != nil {
-			return nil, errors.Join(err, b.close())
+			return err
 		}
-		path := filepath.Join(dir, name)
+		path := filepath.Join(b.dir, name)
 		if err := os.WriteFile(path, data, 0400); err != nil {
-			return nil, errors.Join(err, b.close())
+			return err
 		}
 		b.wheels = append(b.wheels, path)
 	}
-	return b, nil
+	return nil
 }
 
 func (b *pythonBuiltins) close() error {
@@ -73,7 +82,7 @@ func pythonProfiles(config PythonConfig, profiles map[string]sandbox.Profile) (*
 	var wheels []string
 	execution := base
 	if config.Builtins {
-		bundle, err = preparePythonBuiltins()
+		bundle, err = preparePythonBuiltins(builtinWheels)
 		if err != nil {
 			return nil, err, err
 		}

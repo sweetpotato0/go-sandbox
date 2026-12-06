@@ -3,9 +3,11 @@ package script
 import (
 	"crypto/sha256"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"testing"
+	"testing/fstest"
 
 	"example.com/go-sandbox"
 )
@@ -16,7 +18,7 @@ func TestBuiltinWheelHashes(t *testing.T) {
 		"jmespath-1.1.0-py3-none-any.whl": "a5663118de4908c91729bea0acadca56526eb2698e83de10cd116ae0f4e97c64",
 		"tabulate-0.9.0-py3-none-any.whl": "024ca478df22e9340661486f85298cff5f6dcdba14f3813e8830015b9ed1948f",
 	}
-	bundle, err := preparePythonBuiltins()
+	bundle, err := preparePythonBuiltins(builtinWheels)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,7 +57,7 @@ func TestBuiltinCleanupOnConfigFailure(t *testing.T) {
 
 func TestBuiltinTempDirectoryRequired(t *testing.T) {
 	t.Setenv("TMPDIR", filepath.Join(t.TempDir(), "missing"))
-	if b, err := preparePythonBuiltins(); err == nil {
+	if b, err := preparePythonBuiltins(builtinWheels); err == nil {
 		_ = b.close()
 		t.Fatal("临时目录无效时应报告错误")
 	}
@@ -96,5 +98,27 @@ func TestBuiltinCleanupRetry(t *testing.T) {
 	}
 	if err := b.close(); err != nil || !b.removed {
 		t.Fatal(err)
+	}
+}
+
+func TestIncompleteBuiltinBundleLeavesNoFiles(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	for _, broken := range []fs.FS{
+		fstest.MapFS{},
+		fstest.MapFS{"builtinwheels/a.whl": {Data: []byte("ok")}, "builtinwheels/b.whl/child": {}},
+	} {
+		b, err := preparePythonBuiltins(broken)
+		if b != nil || err == nil {
+			t.Fatal(b, err)
+		}
+		entries, err := os.ReadDir(tmp)
+		if err != nil || len(entries) != 0 {
+			t.Fatal("损坏的 bundle 留下临时文件", entries, err)
+		}
+	}
+	b := &pythonBuiltins{dir: filepath.Join(tmp, "missing")}
+	if err := b.copyWheels(builtinWheels); err == nil || len(b.wheels) != 0 {
+		t.Fatal(b.wheels, err)
 	}
 }

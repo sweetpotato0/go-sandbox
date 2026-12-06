@@ -22,22 +22,27 @@ type PythonConfig struct {
 }
 
 func pythonBaseProfile(config PythonConfig) (sandbox.Profile, error) {
+	return pythonProfileFor(config, runtime.GOOS, []string{
+		"/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions",
+		"/Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework/Versions",
+	})
+}
+
+// 选择执行平台的解释器。Apple 工具链可以来自完整 Xcode 或命令行工具。
+func pythonProfileFor(config PythonConfig, platform string, appleVersions []string) (sandbox.Profile, error) {
 	p := sandbox.Profile{Program: config.Program}
 	if p.Program == "" {
-		switch runtime.GOOS {
+		switch platform {
 		case "linux":
 			p.Program = "/usr/bin/python3"
 		case "darwin":
 			var err error
-			p, err = applePython([]string{
-				"/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions",
-				"/Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework/Versions",
-			})
+			p, err = applePython(appleVersions)
 			if err != nil {
 				return sandbox.Profile{}, err
 			}
 		default:
-			return sandbox.Profile{}, fmt.Errorf("无法在 %s 上自动查找 Python 解释器", runtime.GOOS)
+			return sandbox.Profile{}, fmt.Errorf("无法在 %s 上自动查找 Python 解释器", platform)
 		}
 	}
 	if !filepath.IsAbs(p.Program) {

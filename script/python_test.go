@@ -67,6 +67,18 @@ func TestApplePythonFramework(t *testing.T) {
 	if !strings.HasPrefix(p.Program, real+string(os.PathSeparator)) || !slices.Equal(p.ReadOnly, []string{filepath.Join(real, "Python3"), filepath.Join(real, "lib", "python3.14")}) {
 		t.Fatalf("解释器未限定到当前版本：%+v", p)
 	}
+	if err := os.Remove(driver); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := applePython([]string{versions}); err == nil {
+		t.Fatal("不完整的启动器")
+	}
+	if err := os.Remove(lib); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := applePython([]string{versions}); err == nil {
+		t.Fatal("不完整的标准库")
+	}
 	if err := os.Remove(dylib); err != nil {
 		t.Fatal(err)
 	}
@@ -134,5 +146,13 @@ func TestScriptWithPackagesIsolatedArgv(t *testing.T) {
 	out, err := cmd.CombinedOutput()
 	if err != nil || string(out) != "ok\n" {
 		t.Fatalf("输出 %q，错误 %v", out, err)
+	}
+}
+
+func TestPlatformWithoutUsablePython(t *testing.T) {
+	for _, platform := range []string{"darwin", "unsupported"} {
+		if _, err := pythonProfileFor(PythonConfig{}, platform, []string{t.TempDir()}); err == nil {
+			t.Fatalf("在 %s 上误判无效解释器", platform)
+		}
 	}
 }
