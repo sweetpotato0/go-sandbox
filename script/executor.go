@@ -16,6 +16,9 @@ type Config struct {
 	Python         PythonConfig
 	Limits         sandbox.Limits // 任务的 CPU、内存和进程数硬上限，需后端支持。
 	MaxSourceBytes int64          // 每次调用的源码上限，默认 64 KiB。
+	MaxFileBytes   int64          // 单次上传或下载的文件上限，默认 8 MiB。
+	MaxSessions    int            // 同时存在的私有工作区数，默认等于并发数加等待名额。
+	MaxLifetime    time.Duration  // 工作区从创建起的存续时长，默认 15 分钟。
 	MaxOutputBytes int64          // 单个命令的两路输出共享额度，默认 64 KiB。
 	MaxDuration    time.Duration  // 命令获准执行后的时限，默认 15 秒。
 	MaxConcurrent  int            // 同时运行的命令数，默认 1。
@@ -42,6 +45,9 @@ func New(cfg Config) (*Executor, error) {
 	waiting := max(0, cfg.MaxQueued)
 	if cfg.MaxConcurrent > math.MaxInt-waiting || cfg.MaxSourceBytes < 0 {
 		return nil, errors.New("沙箱容量设置无效")
+	}
+	if cfg.MaxSessions == 0 {
+		cfg.MaxSessions = cfg.MaxConcurrent + waiting
 	}
 	if cfg.MaxDuration == 0 {
 		cfg.MaxDuration = 15 * time.Second
@@ -77,7 +83,8 @@ func New(cfg Config) (*Executor, error) {
 	}
 	// 单次调用包括排队和可选的安装阶段。调用方的 context 可为整个流程设置更短的期限。
 	m, err := sandbox.NewManager(r, sandbox.ManagerOptions{
-		MaxSessions: cfg.MaxConcurrent + waiting, MaxFileBytes: cfg.MaxSourceBytes,
+		MaxSessions: cfg.MaxSessions, MaxLifetime: cfg.MaxLifetime,
+		MaxFileBytes: cfg.MaxFileBytes, MaxSourceBytes: cfg.MaxSourceBytes,
 	})
 	if err != nil {
 		r.Close()
@@ -88,26 +95,33 @@ func New(cfg Config) (*Executor, error) {
 
 // Run 按 shell、python 或 python-project 配置执行原始源码。
 // 调用方从 streams 接收标准输出和标准错误，脚本的非零退出码保存在 Result 中。
-func (e *Executor) Run(ctx context.Context, profile, source string, streams sandbox.Streams) (sandbox.Result, error) {
-	failed := sandbox.Result{ExitCode: -1}
+func (e *Executor) Run(ctx context.Context, profile, source string, streams sandbox.Streams) (result sandbox.Result, err error) {
+	result.ExitCode = -1
+	if err := e.checkScript(profile, source); err != nil {
+		return result, err
+	}
+	s, err := e.NewSession(ctx)
+	if err != nil {
+		return result, err
+	}
+	defer func() { err = errors.Join(err, s.Close()) }()
+	return s.run(ctx, profile, source, streams)
+}
+
+func (e *Executor) checkScript(profile, source string) error {
 	if int64(len(source)) > e.maxSource {
-		return failed, sandbox.ErrFileTooLarge
+		return sandbox.ErrFileTooLarge
 	}
 	switch profile {
 	case "shell":
+		return nil
 	case "python":
-		if e.pythonErr != nil {
-			return failed, e.pythonErr
-		}
+		return e.pythonErr
 	case "python-project":
-		if e.projectErr != nil {
-			return failed, e.projectErr
-		}
-		return runWithPackages(ctx, e.manager, source, streams)
+		return e.projectErr
 	default:
-		return failed, fmt.Errorf("未知脚本执行配置 %q", profile)
+		return fmt.Errorf("未知脚本执行配置 %q", profile)
 	}
-	return e.manager.RunScript(ctx, profile, source, streams)
 }
 
 // Close 取消任务，等待执行结束并回收工作区。

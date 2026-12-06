@@ -16,10 +16,11 @@ var ErrNotFound = errors.New("sandbox session was not found")
 
 // ManagerOptions 指定会话工作区的限制，独立于 Runner 的进程限制。
 type ManagerOptions struct {
-	BaseDir      string        // 已存在的受信父目录，须使用绝对路径。留空时使用系统临时目录。
-	MaxSessions  int           // 会话数上限，默认为 8。空闲会话也占用一个名额。
-	MaxLifetime  time.Duration // 自会话创建起计算的最长存续时间，默认为 15 分钟。
-	MaxFileBytes int64         // 单次文件传输的字节数上限，默认为 8 MiB。文件系统配额由部署方设置。
+	BaseDir        string        // 已存在的受信父目录，须使用绝对路径。留空时使用系统临时目录。
+	MaxSessions    int           // 会话数上限，默认为 8。空闲会话也占用一个名额。
+	MaxLifetime    time.Duration // 自会话创建起计算的最长存续时间，默认为 15 分钟。
+	MaxFileBytes   int64         // 单次文件传输的字节数上限，默认为 8 MiB。文件系统配额由部署方设置。
+	MaxSourceBytes int64         // WriteScript 和 RunScript 的源码上限，默认等于 MaxFileBytes。
 }
 
 // Manager 管理临时工作区，借用由调用方负责关闭的 Runner。
@@ -36,7 +37,7 @@ type Manager struct {
 // NewManager 在 BaseDir 下创建实例专属的私有目录。同一个 Manager 可供多个调用方并发使用。
 // 请先关闭 Manager，再关闭共享的 Runner。
 func NewManager(r *Runner, opts ManagerOptions) (*Manager, error) {
-	if r == nil || opts.MaxSessions < 0 || opts.MaxLifetime < 0 || opts.MaxFileBytes < 0 {
+	if r == nil || opts.MaxSessions < 0 || opts.MaxLifetime < 0 || opts.MaxFileBytes < 0 || opts.MaxSourceBytes < 0 {
 		return nil, errors.New("invalid sandbox manager configuration")
 	}
 	if r.root.Err() != nil {
@@ -50,6 +51,9 @@ func NewManager(r *Runner, opts ManagerOptions) (*Manager, error) {
 	}
 	if opts.MaxFileBytes == 0 {
 		opts.MaxFileBytes = 8 << 20
+	}
+	if opts.MaxSourceBytes == 0 {
+		opts.MaxSourceBytes = opts.MaxFileBytes
 	}
 	if opts.BaseDir != "" && !filepath.IsAbs(opts.BaseDir) {
 		return nil, errors.New("base directory must be absolute")

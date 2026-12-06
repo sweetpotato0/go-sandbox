@@ -22,6 +22,10 @@ var (
 // 传输失败时保留原有目标文件，返回的已提交字节数为零。
 // 调用方负责管理 src，并须确保取消操作时阻塞的读取能够返回。
 func (s *Session) WriteFile(ctx context.Context, name string, src io.Reader) (int64, error) {
+	return s.writeFile(ctx, name, src, s.maxFileBytes)
+}
+
+func (s *Session) writeFile(ctx context.Context, name string, src io.Reader, limit int64) (int64, error) {
 	ctx, done, err := s.begin(ctx)
 	if err != nil {
 		return 0, err
@@ -44,7 +48,7 @@ func (s *Session) WriteFile(ctx context.Context, name string, src io.Reader) (in
 		return 0, err
 	}
 	defer root.Remove(tmp)
-	n, copyErr := transferFile(ctx, f, src, s.maxFileBytes)
+	n, copyErr := transferFile(ctx, f, src, limit)
 	if err := errors.Join(copyErr, f.Close()); err != nil {
 		return 0, err
 	}

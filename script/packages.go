@@ -85,20 +85,11 @@ func checkPackageFile(name string) error {
 }
 
 // 安装输出和脚本输出各自使用一次 Runner 的输出预算。安装日志仅在安装失败时返回。
-func runWithPackages(ctx context.Context, m *sandbox.Manager, code string, streams sandbox.Streams) (result sandbox.Result, err error) {
-	result.ExitCode = -1
-	session, err := m.Create(ctx)
-	if err != nil {
-		return result, err
-	}
-	defer func() { err = errors.Join(err, session.Close()) }()
-	if _, err := session.WriteFile(ctx, sandbox.ScriptFile, strings.NewReader(code)); err != nil {
-		return result, err
-	}
+func installProject(ctx context.Context, session *sandbox.Session) error {
 	var diag bytes.Buffer
 	installed, err := session.Run(ctx, "install-project", nil, sandbox.Streams{Stderr: &diag})
 	if err != nil {
-		return result, fmt.Errorf("运行项目依赖安装：%w", err)
+		return fmt.Errorf("运行项目依赖安装：%w", err)
 	}
 	if installed.ExitCode != 0 {
 		detail := fmt.Sprintf("项目依赖安装失败（pip 退出码 %d）", installed.ExitCode)
@@ -108,7 +99,7 @@ func runWithPackages(ctx context.Context, m *sandbox.Manager, code string, strea
 		if installed.Truncated {
 			detail += "\n安装输出已截断"
 		}
-		return result, errors.New(detail)
+		return errors.New(detail)
 	}
-	return session.Run(ctx, "python-project", nil, streams)
+	return nil
 }

@@ -129,11 +129,12 @@ func TestPackageSessionCleanupAndErrors(t *testing.T) {
 				t.Error(err)
 			}
 		})
-		if _, err := runWithPackages(t.Context(), manager, strings.Repeat("x", 129), sandbox.Streams{}); !errors.Is(err, sandbox.ErrFileTooLarge) {
+		executor := &Executor{manager: manager, maxSource: 128}
+		if _, err := executor.Run(t.Context(), "python-project", strings.Repeat("x", 129), sandbox.Streams{}); !errors.Is(err, sandbox.ErrFileTooLarge) {
 			t.Fatalf("源码超限应在安装前返回：%v", err)
 		}
 		var out, stderr bytes.Buffer
-		result, err := runWithPackages(t.Context(), manager, "cat deps/value\nprintf script-error >&2\nexit 19", sandbox.Streams{Stdout: &out, Stderr: &stderr})
+		result, err := executor.Run(t.Context(), "python-project", "cat deps/value\nprintf script-error >&2\nexit 19", sandbox.Streams{Stdout: &out, Stderr: &stderr})
 		if success {
 			if err != nil || result.ExitCode != 19 || result.Truncated || out.String() != "installed" || stderr.String() != "script-error" {
 				t.Fatalf("脚本结果：%+v，错误 %v，输出 %q %q", result, err, &out, &stderr)
@@ -148,7 +149,7 @@ func TestPackageSessionCleanupAndErrors(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := runWithPackages(t.Context(), manager, "exit 0", sandbox.Streams{}); !errors.Is(err, sandbox.ErrBusy) {
+		if _, err := executor.Run(t.Context(), "python-project", "exit 0", sandbox.Streams{}); !errors.Is(err, sandbox.ErrBusy) {
 			t.Fatalf("会话已满仍可安装：%v", err)
 		}
 		if err := next.Close(); err != nil {
