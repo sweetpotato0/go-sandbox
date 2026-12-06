@@ -1,0 +1,69 @@
+name: 双平台覆盖率
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  collect:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            platform: darwin
+          - runner: ubuntu-24.04-arm
+            platform: linux
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    env:
+      GOTOOLCHAIN: local
+      GORACE: atexit_sleep_ms=0
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.3'
+          cache: false
+      - name: 安装 Linux 沙箱测试依赖
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y bison flex g++ make pkg-config libprotobuf-dev protobuf-compiler libnl-route-3-dev libcap-dev strace python3-pip
+          git clone --depth 1 --branch 3.4 --recurse-submodules https://github.com/google/nsjail.git "$RUNNER_TEMP/nsjail"
+          test "$(git -C "$RUNNER_TEMP/nsjail" rev-parse HEAD)" = 079d70dda4aa1edd9512cfd25ff1e47e316dc355
+          make -C "$RUNNER_TEMP/nsjail" -j2
+          sudo install -m 0755 "$RUNNER_TEMP/nsjail/nsjail" /usr/local/bin/nsjail
+          CGO_ENABLED=0 go build -o "$RUNNER_TEMP/sandbox-net" ./cmd/sandbox-net
+          sudo install -m 0755 "$RUNNER_TEMP/sandbox-net" /usr/local/bin/sandbox-net
+          sudo mkdir /sys/fs/cgroup/go-sandbox-tests
+          echo '+pids +cpu +memory' | sudo tee /sys/fs/cgroup/go-sandbox-tests/cgroup.subtree_control
+      - name: 验证根模块和示例模块
+        shell: bash
+        run: |
+          python3 -m unittest discover -s tools -p 'test_coverage.py'
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            sudo env PATH="$PATH" GOTOOLCHAIN=local GORACE="$GORACE" \
+              SANDBOX_TEST_CGROUP_ROOT=/sys/fs/cgroup/go-sandbox-tests \
+              GO_SANDBOX_TEST_PIP_LIBRARY=/usr/lib/python3/dist-packages \
+              python3 tools/coverage_gate.py collect --race linux.json
+          else
+            python3 tools/coverage_gate.py collect --race darwin.json
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coverage-${{ matrix.platform }}
+          path: ${{ matrix.platform }}.json
+          if-no-files-found: error
+  gate:
+    needs: collect
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: coverage-*
+          path: reports
+          merge-multiple: true
+      - run: python3 tools/coverage_gate.py check reports/darwin.json reports/linux.json
