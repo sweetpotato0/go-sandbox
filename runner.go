@@ -58,6 +58,7 @@ type Request struct {
 type Streams struct{ Stdout, Stderr io.Writer }
 type Result struct {
 	ExitCode      int
+	Signal        int // 操作系统确认的终止信号编号。正常退出和执行错误为零。
 	Truncated     bool
 	QueueDuration time.Duration // 命令实际在执行队列中的等待时间；立即准入或拒绝时为零。
 }
@@ -67,6 +68,12 @@ type invocation struct {
 	Profile            Profile
 	Proxy              *egressProxy
 }
+
+// taskSignal 携带后端确认的进程终止事件。Runner 在公共 API 返回前将它转换为 Result.Signal。
+type taskSignal int
+
+func (s taskSignal) Error() string { return fmt.Sprintf("task terminated by signal %d", int(s)) }
+
 type backend func(context.Context, invocation, io.Writer, io.Writer) (int, error)
 
 type Runner struct {
@@ -213,6 +220,10 @@ func (r *Runner) run(ctx context.Context, req Request, streams Streams, scratchB
 	result.Truncated = output.truncated
 	if cause := context.Cause(timed); cause != nil {
 		return result, cause
+	}
+	if signal, ok := err.(taskSignal); ok {
+		result.Signal = int(signal)
+		err = nil
 	}
 	return result, err
 }

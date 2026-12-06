@@ -86,6 +86,9 @@ func report(result sandbox.Result, stderr io.Writer) (int, error) {
 		}
 	}
 	if result.ExitCode < 0 {
+		if result.Signal != 0 {
+			return 128 + result.Signal, nil
+		}
 		return 1, errors.New("脚本终止，未返回退出码")
 	}
 	return result.ExitCode, nil

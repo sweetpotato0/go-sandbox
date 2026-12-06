@@ -198,3 +198,17 @@ func TestLostWorkspaceAtShutdown(t *testing.T) {
 		t.Fatal(code, err)
 	}
 }
+
+func TestTerminationSignalCLI(t *testing.T) {
+	requireBackend(t)
+	termination := "kill -KILL $$"
+	if runtime.GOOS == "linux" {
+		termination = "ulimit -t 1 || exit 99; while :; do :; done"
+	}
+	for _, source := range []string{"exit 137", termination} {
+		code, err := run(t.Context(), []string{"shell"}, strings.NewReader(source), io.Discard, io.Discard)
+		if err != nil || code != 137 {
+			t.Fatalf("%s: %d, %v", source, code, err)
+		}
+	}
+}

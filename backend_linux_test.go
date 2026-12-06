@@ -68,7 +68,7 @@ func TestLinuxDistinguishesTaskExitFromIsolationFailure(t *testing.T) {
 			}
 		})
 	}
-	if !jailReportedExit("[I][now] pid=267 (task) terminated with signal: SIGKILL (9), (PIDs left: 0)", 137) {
+	if signal, ok := jailReportedExit("[I][now] pid=267 (task) terminated with signal: SIGKILL (9), (PIDs left: 0)", 137); !ok || signal != 9 {
 		t.Error("expected task signal to be reported")
 	}
 }

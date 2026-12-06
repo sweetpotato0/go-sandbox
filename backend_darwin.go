@@ -192,6 +192,9 @@ func (h seatbeltHost) run(ctx context.Context, job invocation, stdout, stderr io
 	}
 	var exit *exec.ExitError
 	if errors.As(err, &exit) {
+		if status := exit.Sys().(syscall.WaitStatus); status.Signaled() {
+			return exit.ExitCode(), taskSignal(status.Signal())
+		}
 		return exit.ExitCode(), nil
 	}
 	if errors.Is(err, exec.ErrWaitDelay) {

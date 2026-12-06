@@ -367,15 +367,19 @@ func (h linuxHost) runJail(ctx context.Context, jail string, p Profile, cfg stri
 	if err != nil {
 		return -1, err
 	}
-	if !jailReportedExit(string(data), code) {
+	signal, confirmed := jailReportedExit(string(data), code)
+	if !confirmed {
 		return -1, fmt.Errorf("nsjail did not confirm task completion (status %d): %s", code, strings.TrimSpace(string(data)))
+	}
+	if signal != 0 {
+		return code, signal
 	}
 	return code, nil
 }
 
-func jailReportedExit(diag string, code int) bool {
+func jailReportedExit(diag string, code int) (taskSignal, bool) {
 	if code < 0 || strings.Contains("\n"+diag, "\n[E][") || strings.Contains("\n"+diag, "\n[F][") {
-		return false
+		return 0, false
 	}
 	exited := fmt.Sprintf(" exited with status: %d, (PIDs left: 0)", code)
 	for line := range strings.SplitSeq(diag, "\n") {
@@ -383,11 +387,11 @@ func jailReportedExit(diag string, code int) bool {
 			continue
 		}
 		if strings.HasSuffix(line, exited) {
-			return true
+			return 0, true
 		}
 		if code > 128 && strings.Contains(line, " terminated with signal: ") && strings.HasSuffix(line, fmt.Sprintf(" (%d), (PIDs left: 0)", code-128)) {
-			return true
+			return taskSignal(code - 128), true
 		}
 	}
-	return false
+	return 0, false
 }

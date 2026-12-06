@@ -48,6 +48,8 @@ result, err := e.Run(ctx, "python-project", source, sandbox.Streams{
 
 库通过 `error` 返回启动、依赖安装、取消和超时错误。执行完成后，使用 `result.ExitCode` 判断脚本是否成功，使用 `result.Truncated` 检查输出是否完整。服务关闭时应检查 `e.Close()` 返回的错误。`e.Run` 会在返回前回收工作区。若要保留文件供下一段脚本使用，调用 `e.NewSession(ctx)`，通过会话运行多段源码，用 `ReadFile` 读取产物并 `Close`。[跨 Python 与 Shell 的报表示例](../report/main.go)
 
+通过 Go 库运行任务时，`result.Signal` 返回操作系统确认的终止信号编号，正常退出时为 0。例如程序主动 `exit 137` 会得到 `ExitCode=137, Signal=0`。实际收到 SIGKILL 则为 `Signal=9`，原有 `ExitCode` 在 Linux 上为 137，在 macOS 上为 -1。示例 CLI 对两者都返回 shell 约定的 137。超时和取消请先检查 Go 的 `error`。
+
 ## 启动时验证执行环境
 
 在进程开始接收任务前，可以对实际使用的模式调用 `e.Check(ctx, "shell")`、`e.Check(ctx, "python")` 或 `e.Check(ctx, "python-project")`。探针经正常的执行队列运行一个固定短脚本，检查解释器的输出，并在返回前关闭临时会话。如配置了网络白名单，沙箱会启动对应的本地代理；业务目标的可达性由调用该目标的业务请求验证。`python-project` 探针会在临时工作区安装一次锁定依赖，适合部署验收。可用 `context.WithTimeout` 限制探测的排队与执行总时间。
