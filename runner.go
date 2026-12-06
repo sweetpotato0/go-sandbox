@@ -117,14 +117,11 @@ func newRunner(config Config, run backend) (*Runner, error) {
 		}
 		p.Args = slices.Clone(p.Args)
 		p.ReadOnly = slices.Clone(p.ReadOnly)
-		p.Network.Allow = slices.Clone(p.Network.Allow)
-		for i, entry := range p.Network.Allow {
-			addr, err := authority(entry)
-			if err != nil {
-				return nil, fmt.Errorf("network grant %q in profile %q: %w", entry, name, err)
-			}
-			p.Network.Allow[i] = addr
+		policy, err := p.Network.normalized()
+		if err != nil {
+			return nil, fmt.Errorf("profile %q: %w", name, err)
 		}
+		p.Network = policy
 		profiles[name] = p
 	}
 	config.Profiles = profiles
@@ -212,8 +209,9 @@ func (r *Runner) run(ctx context.Context, req Request, streams Streams, scratchB
 	}
 	output := &outputBudget{left: r.config.MaxOutputBytes, cancel: cancel}
 	job := invocation{Workspace: work, Scratch: scratch, Profile: p}
-	if len(p.Network.Allow) > 0 {
+	if p.Network.AllowAll || len(p.Network.Allow) > 0 {
 		job.Proxy = newEgressProxy(timed, p.Network.Allow)
+		job.Proxy.allowAll = p.Network.AllowAll
 		defer job.Proxy.close()
 	}
 	result.ExitCode, err = r.exec(timed, job, output.writer(streams.Stdout), output.writer(streams.Stderr))

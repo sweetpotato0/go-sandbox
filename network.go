@@ -13,6 +13,7 @@ import (
 	"net/http/httputil"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -20,10 +21,40 @@ import (
 )
 
 // NetworkPolicy 控制命令可通过 HTTP 正向代理访问的目标。每条授权指定确切的主机和 TCP 端口。
-// 授权列表为空时，命令离线运行。CONNECT 隧道可向获准的目标传输任意字节。
+// 零值策略离线运行。AllowAll 允许任意合法主机和 TCP 端口。CONNECT 隧道可向获准的目标传输任意字节。
 // 宿主机负责 DNS 解析，因此显式授权的主机名也可以解析到内网服务地址。
 type NetworkPolicy struct {
-	Allow []string
+	Allow    []string
+	AllowAll bool
+}
+
+// normalized 在服务启动时校验配置，将 DNS 名和端口按代理的同一规则规范化。
+func (p NetworkPolicy) normalized() (NetworkPolicy, error) {
+	if p.AllowAll && len(p.Allow) != 0 {
+		return NetworkPolicy{}, errors.New("allow-all and an allowlist are mutually exclusive")
+	}
+	p.Allow = slices.Clone(p.Allow)
+	for i, entry := range p.Allow {
+		target, err := authority(entry)
+		if err != nil {
+			return NetworkPolicy{}, fmt.Errorf("invalid network grant %q: %w", entry, err)
+		}
+		p.Allow[i] = target
+	}
+	return p, nil
+}
+
+// Permits 判断策略是否允许目标。target 使用 host:port，IPv6 地址带方括号。
+func (p NetworkPolicy) Permits(target string) (bool, error) {
+	p, err := p.normalized()
+	if err != nil {
+		return false, err
+	}
+	canonical, err := authority(target)
+	if err != nil {
+		return false, err
+	}
+	return p.AllowAll || slices.Contains(p.Allow, canonical), nil
 }
 
 func authority(raw string) (string, error) {
@@ -64,6 +95,7 @@ type egressProxy struct {
 	cancel          context.CancelFunc
 	token           string
 	auth            string
+	allowAll        bool
 	allowed         map[string]bool
 	client          *http.Transport
 	server          *http.Server
@@ -198,7 +230,7 @@ func (p *egressProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	target, err := authority(raw)
-	if err != nil || !p.allowed[target] {
+	if err != nil || (!p.allowAll && !p.allowed[target]) {
 		http.Error(w, "destination denied by sandbox profile", http.StatusForbidden)
 		return
 	}

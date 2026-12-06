@@ -3,6 +3,7 @@ package sandbox
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -235,5 +236,46 @@ func TestPolicyPreservesAbsoluteDNSGrants(t *testing.T) {
 	}
 	if _, err := authority("K.example:443"); err == nil {
 		t.Fatal("accepted non-ASCII configuration as an ASCII grant")
+	}
+}
+
+func TestAllowAllPolicy(t *testing.T) {
+	for _, row := range []struct {
+		p             NetworkPolicy
+		target        string
+		want, invalid bool
+	}{
+		{NetworkPolicy{AllowAll: true}, "127.0.0.1:8443", true, false},
+		{NetworkPolicy{}, "localhost:8000", false, false},
+		{NetworkPolicy{Allow: []string{"EXAMPLE.com:443"}}, "example.com:443", true, false},
+		{NetworkPolicy{Allow: []string{"example.com:443"}}, "example.com:80", false, false},
+		{NetworkPolicy{AllowAll: true}, "no-port", false, true},
+		{NetworkPolicy{AllowAll: true, Allow: []string{"example.com:443"}}, "example.com:443", false, true},
+		{NetworkPolicy{Allow: []string{"bad"}}, "example.com:443", false, true},
+	} {
+		allowed, err := row.p.Permits(row.target)
+		if allowed != row.want || (err != nil) != row.invalid {
+			t.Errorf("%+v %q: %v %v", row.p, row.target, allowed, err)
+		}
+	}
+	cfg := testConfig()
+	cfg.Profiles["task"] = Profile{Program: "/bin/sh", Network: NetworkPolicy{AllowAll: true, Allow: []string{"example.com:443"}}}
+	if _, err := newRunner(cfg, nil); err == nil {
+		t.Fatal("接受了互相冲突的网络策略")
+	}
+}
+
+func TestAllowAllReachesUnlistedHTTPOrigin(t *testing.T) {
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, "hello") }))
+	defer origin.Close()
+	r, err := New(Config{Profiles: map[string]Profile{"fetch": {Program: "/usr/bin/curl", Args: []string{"-q", "-fsS", "--noproxy", "", origin.URL}, Network: NetworkPolicy{AllowAll: true}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	var out strings.Builder
+	result, err := r.Run(t.Context(), Request{Profile: "fetch", Workspace: t.TempDir()}, Streams{Stdout: &out})
+	if err != nil || result.ExitCode != 0 || out.String() != "hello" {
+		t.Fatal(result, err, out.String())
 	}
 }
