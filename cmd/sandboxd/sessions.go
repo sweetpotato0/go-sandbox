@@ -46,6 +46,7 @@ type sessionInfo struct {
 }
 
 type execResult struct {
+	Signal    int    `json:"signal,omitempty"`
 	QueueMS   int64  `json:"queue_ms,omitempty"`
 	ExitCode  int    `json:"exit_code"`
 	Stdout    []byte `json:"stdout,omitempty"`
@@ -163,7 +164,7 @@ func (s *service) execute(w http.ResponseWriter, r *http.Request, session *sandb
 		sessionError(w, err)
 		return
 	}
-	reply(w, 200, execResult{ExitCode: result.ExitCode, Stdout: out.Bytes(), Stderr: diag.Bytes(), Truncated: result.Truncated, QueueMS: result.QueueDuration.Milliseconds()})
+	reply(w, 200, execResult{ExitCode: result.ExitCode, Signal: result.Signal, Stdout: out.Bytes(), Stderr: diag.Bytes(), Truncated: result.Truncated, QueueMS: result.QueueDuration.Milliseconds()})
 }
 
 func fileName(w http.ResponseWriter, r *http.Request) (string, bool) {

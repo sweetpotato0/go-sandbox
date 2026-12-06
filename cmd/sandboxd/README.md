@@ -126,3 +126,5 @@ curl -fsS -H "$auth" "$base/v1/jobs/$job" | jq
 服务分别限制等待持久化的提交数和正在写给客户端的结果数。前者的上限是 `max_concurrent + max_queued`，后者的上限是该值与 2 的较大值。超限返回 429 和 `admission_busy` 或 `response_busy`。同步会话在执行程序前预留结果名额，进程退出后单独释放执行名额。
 
 命令进入执行队列时，结果中的 `queue_ms` 记录等待的整毫秒数。零值省略。会话返回 429 与 `code: busy` 时，可读取 `reason` 区分执行队列已满（`queue_full`）、会话个数达到上限（`session_capacity`）和同会话中已有操作（`session_busy`）。
+
+同步执行和异步任务结果都保留平台返回的 `exit_code`。操作系统确认程序因信号终止时，结果还包含整数 `signal`，例如 SIGTERM 为 15。普通退出时省略该字段，旧快照继续可读。
