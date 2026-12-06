@@ -148,6 +148,10 @@ func newRunner(config Config, run backend) (*Runner, error) {
 // 程序的非零退出码通过 Result 返回。上下文取消或建立隔离环境失败时返回错误。
 // 调用方提供的输出流须能及时完成写入。
 func (r *Runner) Run(ctx context.Context, req Request, streams Streams) (result Result, err error) {
+	return r.run(ctx, req, streams, "")
+}
+
+func (r *Runner) run(ctx context.Context, req Request, streams Streams, scratchBase string) (result Result, err error) {
 	result.ExitCode = -1
 	p, ok := r.config.Profiles[req.Profile]
 	if !ok {
@@ -191,7 +195,7 @@ func (r *Runner) Run(ctx context.Context, req Request, streams Streams) (result 
 	if !info.IsDir() || work == "/" {
 		return result, errors.New("workspace must be a directory below the filesystem root")
 	}
-	scratch, err := os.MkdirTemp("", "sandbox-run-")
+	scratch, err := os.MkdirTemp(scratchBase, "sandbox-run-")
 	if err != nil {
 		return result, err
 	}

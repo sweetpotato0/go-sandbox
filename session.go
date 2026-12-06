@@ -182,7 +182,7 @@ func (s *Session) Run(ctx context.Context, profile string, args []string, stream
 		return Result{ExitCode: -1}, err
 	}
 	defer end()
-	result, err := s.manager.runner.Run(op, Request{Workspace: s.path, Profile: profile, Args: args}, streams)
+	result, err := s.manager.runner.run(op, Request{Workspace: s.path, Profile: profile, Args: args}, streams, s.manager.storage.path)
 	if cause := context.Cause(op); cause != nil {
 		return result, cause
 	}

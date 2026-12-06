@@ -13,6 +13,8 @@ import (
 
 // Config 由宿主服务在启动时设置。零值配置适合运行短脚本。
 type Config struct {
+	BaseDir        string                           // 工作区与命令临时目录使用的受信卷。留空使用系统临时目录。
+	Network        map[string]sandbox.NetworkPolicy // 每个脚本模式的出口白名单，默认断网。
 	Python         PythonConfig
 	Limits         sandbox.Limits // 任务的 CPU、内存和进程数硬上限，需后端支持。
 	MaxSourceBytes int64          // 每次调用的源码上限，默认 64 KiB。
@@ -61,6 +63,14 @@ func New(cfg Config) (*Executor, error) {
 	}
 	profiles := map[string]sandbox.Profile{"shell": {Program: "/bin/sh", Args: []string{sandbox.ScriptFile}}}
 	bundle, pythonErr, projectErr := pythonProfiles(cfg.Python, profiles)
+	for mode, policy := range cfg.Network {
+		p, ok := profiles[mode]
+		if !ok || mode == "install-project" {
+			return nil, errors.Join(fmt.Errorf("无法为执行配置 %q 设置网络策略", mode), bundle.close())
+		}
+		p.Network = policy
+		profiles[mode] = p
+	}
 	r, err := sandbox.New(sandbox.Config{
 		Profiles: profiles, Limits: cfg.Limits,
 		MaxConcurrent: cfg.MaxConcurrent, MaxQueued: cfg.MaxQueued,
@@ -71,7 +81,7 @@ func New(cfg Config) (*Executor, error) {
 	}
 	// 单次调用包括排队和可选的安装阶段。调用方的 context 可为整个流程设置更短的期限。
 	m, err := sandbox.NewManager(r, sandbox.ManagerOptions{
-		MaxSessions: cfg.MaxSessions, MaxLifetime: cfg.MaxLifetime,
+		BaseDir: cfg.BaseDir, MaxSessions: cfg.MaxSessions, MaxLifetime: cfg.MaxLifetime,
 		MaxFileBytes: cfg.MaxFileBytes, MaxSourceBytes: cfg.MaxSourceBytes,
 	})
 	if err != nil {
