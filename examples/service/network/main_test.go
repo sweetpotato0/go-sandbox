@@ -9,7 +9,8 @@ import (
 	"testing"
 )
 
-func TestLocalNetworkExamples(t *testing.T) {
+func requireNetworkBackend(t *testing.T) {
+	t.Helper()
 	if runtime.GOOS == "linux" {
 		if _, err := exec.LookPath("nsjail"); err != nil {
 			t.Skip("install nsjail for native network examples")
@@ -17,6 +18,10 @@ func TestLocalNetworkExamples(t *testing.T) {
 	} else if runtime.GOOS != "darwin" {
 		t.Skip("native execution requires Linux or macOS")
 	}
+}
+
+func TestLocalNetworkExamples(t *testing.T) {
+	requireNetworkBackend(t)
 	for _, tc := range []struct{ mode, want string }{
 		{"local-get", "fixture replied to GET"},
 		{"local-post", "fixture received hello"},

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -34,6 +35,10 @@ func main() {
 }
 
 func run(ctx context.Context, mode string, dst io.Writer) (err error) {
+	return runExample(ctx, mode, dst, "https://example.com/", []string{"/etc/ssl/cert.pem", "/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt"})
+}
+
+func runExample(ctx context.Context, mode string, dst io.Writer, httpsURL string, certPaths []string) error {
 	// -q skips user curl configuration. The empty --noproxy value also sends
 	// loopback requests through the sandbox's operator-controlled proxy.
 	profile := sandbox.Profile{Program: "/usr/bin/curl", Args: []string{"-q", "--silent", "--show-error", "--noproxy", "", "--connect-timeout", "5", "--max-time", "12", "--fail"}}
@@ -41,22 +46,7 @@ func run(ctx context.Context, mode string, dst io.Writer) (err error) {
 	var expected string
 	switch mode {
 	case "local-get", "local-post", "denied":
-		origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			calls.Add(1)
-			switch r.Method {
-			case "GET":
-				io.WriteString(w, "fixture replied to GET\n")
-			case "POST":
-				data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 256))
-				if err != nil {
-					http.Error(w, "request too large", 413)
-					return
-				}
-				fmt.Fprintf(w, "fixture received %s\n", data)
-			default:
-				w.WriteHeader(405)
-			}
-		}))
+		origin := httptest.NewServer(sampleOrigin(&calls))
 		defer origin.Close()
 		allowed := origin.URL
 		if mode == "denied" {
@@ -77,8 +67,16 @@ func run(ctx context.Context, mode string, dst io.Writer) (err error) {
 		profile.Network = sandbox.NetworkPolicy{Allow: []string{endpoint.Host}}
 		profile.Args = append(profile.Args, origin.URL+"/sample")
 	case "https-get", "https-download":
-		profile.Network = sandbox.NetworkPolicy{Allow: []string{"example.com:443"}}
-		ca, err := systemCA()
+		endpoint, err := url.Parse(httpsURL)
+		if err != nil || endpoint.Scheme != "https" || endpoint.Hostname() == "" {
+			return errors.New("an absolute HTTPS origin is required")
+		}
+		port := endpoint.Port()
+		if port == "" {
+			port = "443"
+		}
+		profile.Network = sandbox.NetworkPolicy{Allow: []string{net.JoinHostPort(endpoint.Hostname(), port)}}
+		ca, err := systemCA(certPaths)
 		if err != nil {
 			return err
 		}
@@ -87,11 +85,15 @@ func run(ctx context.Context, mode string, dst io.Writer) (err error) {
 		if mode == "https-download" {
 			profile.Args = append(profile.Args, "--output", "download.html")
 		}
-		profile.Args = append(profile.Args, "https://example.com/")
+		profile.Args = append(profile.Args, httpsURL)
 	default:
 		return fmt.Errorf("unknown example %q", mode)
 	}
 
+	return executeRequest(ctx, mode, profile, expected, &calls, dst)
+}
+
+func executeRequest(ctx context.Context, mode string, profile sandbox.Profile, expected string, calls *atomic.Int32, dst io.Writer) (err error) {
 	runner, err := sandbox.New(sandbox.Config{Profiles: map[string]sandbox.Profile{"request": profile}, MaxDuration: 15 * time.Second, MaxOutputBytes: outputLimit})
 	if err != nil {
 		return err
@@ -137,12 +139,31 @@ func run(ctx context.Context, mode string, dst io.Writer) (err error) {
 
 // Grant the certificate bundle as one read-only file. A canonical path works
 // with the read-only mount on Linux and the Seatbelt file grant on macOS.
-func systemCA() (string, error) {
-	for _, name := range []string{"/etc/ssl/cert.pem", "/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt"} {
+func systemCA(paths []string) (string, error) {
+	for _, name := range paths {
 		path, err := filepath.EvalSymlinks(name)
 		if err == nil {
 			return path, nil
 		}
 	}
 	return "", errors.New("install a system PEM certificate bundle")
+}
+
+func sampleOrigin(calls *atomic.Int32) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		switch r.Method {
+		case "GET":
+			io.WriteString(w, "fixture replied to GET\n")
+		case "POST":
+			data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 256))
+			if err != nil {
+				http.Error(w, "request too large", 413)
+				return
+			}
+			fmt.Fprintf(w, "fixture received %s\n", data)
+		default:
+			w.WriteHeader(405)
+		}
+	})
 }
