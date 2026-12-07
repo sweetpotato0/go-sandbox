@@ -1,17 +1,27 @@
 # go-sandbox
 
-在 Go 服务中运行受文件和网络策略限制的子进程。进程内复用一个 `Runner` 即可共享并发和排队额度。库使用 Go 标准库，支持 Linux 和 macOS。这里的独立示例使用本地 module 路径 `example.com/go-sandbox`。
+在 Linux 和 macOS 的 Go 服务中执行 Python、POSIX Shell 及预先配置的命令。沙箱限制文件和网络访问，同一执行器内的任务共享并发和排队额度。
 
-## 从另一个服务导入
+## 从另一个 Go 服务导入
 
-需要 Go 1.25 或更新版本。在业务服务的 `go.mod` 中添加以下内容，将相对目录改为本地的库目录：
+需要 Go 1.25 或更新版本。在业务项目的 Go 模块根目录运行以下命令，Go 会将解析到的版本写入项目的 `go.mod`：
 
-```go
-require example.com/go-sandbox v0.0.0
-replace example.com/go-sandbox => ../go-sandbox
+```sh
+go get github.com/sweetpotato0/go-sandbox@main
 ```
 
-[完整的独立服务示例](examples/service/main.go) 自带 go.mod。执行以下命令可以验证当前宿主的后端：
+根包的 Go 包名为 `sandbox`，提供工作区、命令、网络策略及输出流。执行上游传来的 Python 或 Shell 源码时使用 `script` 子包：
+
+```go
+import (
+    "github.com/sweetpotato0/go-sandbox"
+    "github.com/sweetpotato0/go-sandbox/script"
+)
+```
+
+### 执行固定命令
+
+克隆本仓库后，可以用独立的业务服务示例验证当前宿主的沙箱后端。[独立服务示例](examples/service/main.go)
 
 ```sh
 cd examples/service
@@ -41,7 +51,7 @@ result, err := runner.Run(ctx,
 
 ## 在 Go 服务中执行 Python 或 Shell 源码
 
-导入 `example.com/go-sandbox/script`，在服务启动时创建一个执行器。每次调用 `Run` 时，传入执行模式、源码字符串以及接收标准输出和标准错误的写入器。每次调用使用独立工作区，结束后自动回收。
+在服务启动时创建一个 `script.Executor` 供各个请求共用。业务服务将执行模式、源码和输出流传入 `Run`。每次调用会获得独立工作区，结束后自动回收。
 
 ```go
 e, err := script.New(script.Config{})
@@ -65,7 +75,7 @@ if result.ExitCode != 0 {
 // stdout.String() 为 "10\n"。输出被截断时，result.Truncated 为 true。
 ```
 
-`shell` 使用 `/bin/sh`。`python` 使用标准库，也可以通过 `PythonConfig.PackagesDir` 读取预装的共享依赖。`python-project` 从 `PythonConfig.Wheelhouse` 读取 wheel 和带哈希的锁文件，在每个工作区首次使用时离线安装。一个 Go 服务可以共用一个执行器，默认同时运行 1 条命令，允许 2 条排队，每条限时 15 秒。源码上限和两路输出的合计上限各为 64 KiB。
+`shell` 使用 `/bin/sh`。`python` 使用标准库，也可以通过 `PythonConfig.PackagesDir` 读取预装的共享依赖。`python-project` 在每个工作区首次使用时安装项目依赖，支持本地 `PythonConfig.Wheelhouse` 或在线 `PythonConfig.Index`。一个 Go 服务可以共用一个执行器，默认同时运行 1 条命令，允许 2 条排队，每条限时 15 秒。源码上限和两路输出的合计上限各为 64 KiB。
 
 命令行示例从标准输入读取源码，也可以直接重定向已有的脚本文件。
 
@@ -77,9 +87,53 @@ printf '%s\n' 'echo hello' | go run ./runscript shell
 
 [解释器配置、在线或离线安装与部署示例](examples/service/runscript/README.md)
 
-### 包源和下载域名不固定时
+### 在线安装 pandas 并执行脚本
 
-使用 `script.PythonConfig.Index` 指定宿主的 requirements 文件和运行时选用的 HTTPS 索引，索引地址为空时使用 PyPI。`Index.Network.AllowAll = true` 允许 pip 通过代理访问任意目标；需要让生成的脚本也联网时，再设置 `Config.Network["python-project"] = sandbox.NetworkPolicy{AllowAll: true}`。脚本处理本地数据只需开启安装出口。小容器可在同一会话内运行多段脚本，复用已安装的依赖。[可直接运行的 pandas 示例与完整 Go 配置](examples/service/runscript/README.md#在线安装-pandas包源由宿主选择)
+下例使用 Python 3.9–3.12 和 pip，从 PyPI 安装 pandas 与 NumPy，然后用 pandas 对订单金额按地区求和。Linux 需要将 `nsjail` 和 `sandbox-net` 放在服务进程的 `PATH` 中。[平台后端](#平台后端)
+
+从克隆后的仓库根目录运行。只给 pip 开通 PyPI 的索引和文件下载域名，脚本离线处理数据：
+
+```sh
+cd examples/service
+SANDBOX_PIP_REQUIREMENTS="$PWD/runscript/pandas/requirements.txt" \
+SANDBOX_PIP_ALLOW='pypi.org:443,files.pythonhosted.org:443' \
+SANDBOX_MAX_DURATION=3m \
+go run ./runscript python-project < runscript/pandas/sample.py
+```
+
+预期输出为 `{'east': 35, 'west': 7}`。要运行自己的源码，可把最后的输入文件换成 `task.py`。[依赖文件](examples/service/runscript/pandas/requirements.txt) · [示例脚本](examples/service/runscript/pandas/sample.py)
+
+当业务在运行时选择镜像，可用 `SANDBOX_PIP_INDEX_URL` 指定镜像的 HTTPS simple 索引地址，留空使用公共 PyPI。若下载站或重定向目标无法预先列举，将上例的 `SANDBOX_PIP_ALLOW` 改为 `'*'` 即可。脚本继续离线处理数据。
+
+如果 pip 和脚本都需要访问任意目标，在 `examples/service` 目录运行以下命令。两个 `'*'` 分别给安装和执行阶段开放出站代理，可连接服务容器或宿主可达的 TCP 目标，包括内网。脚本应使用支持 HTTP 代理或 HTTPS CONNECT 的客户端。
+
+```sh
+SANDBOX_PIP_ALLOW='*' SANDBOX_SCRIPT_ALLOW='*' \
+SANDBOX_PIP_REQUIREMENTS="$PWD/runscript/pandas/requirements.txt" \
+SANDBOX_MAX_DURATION=3m \
+go run ./runscript python-project < runscript/pandas/sample.py
+```
+
+在业务服务中，`requirementsPath` 是部署方维护的依赖文件的绝对路径，`indexURL` 由服务在运行时选择。
+
+```go
+egress := sandbox.NetworkPolicy{AllowAll: true}
+cfg := script.Config{
+    MaxDuration: 3 * time.Minute,
+    Python: script.PythonConfig{
+        Index: &script.PackageIndex{
+            URL:              indexURL,
+            RequirementsFile: requirementsPath,
+            Network:          egress,
+        },
+    },
+    Network: map[string]sandbox.NetworkPolicy{
+        "python-project": egress,
+    },
+}
+```
+
+只给 pip 联网时，省略上例的 `cfg.Network`。若脚本只访问特定 API，可将 `"python-project"` 的策略设为 `sandbox.NetworkPolicy{Allow: []string{"api.example.com:443"}}`，并填入实际主机和端口。将 `cfg` 传给 `script.New` 后，用 `engine.Run(ctx, "python-project", source, streams)` 执行源码。同一会话内安装成功的依赖可供后续步骤复用。[完整 Go 配置与部署选项](examples/service/runscript/README.md#在线安装-pandas包源由宿主选择)
 
 ### 同一业务任务连续执行 Python 和 Shell
 
