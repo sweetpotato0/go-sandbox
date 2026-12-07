@@ -3,7 +3,9 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -32,6 +34,7 @@ func requireBackend(t *testing.T) {
 
 func TestRawSourceAndStreams(t *testing.T) {
 	requireBackend(t)
+	t.Setenv("SANDBOX_TRACE", "")
 	t.Setenv("SANDBOX_PYTHON", filepath.Join(t.TempDir(), "missing"))
 	const source = "printf '%s\\n' '{\"值\": \"$HOME\"}'\nprintf 'diagnostic' >&2\nexit 7"
 	name := filepath.Join(t.TempDir(), "source.sh")
@@ -236,5 +239,52 @@ func TestOnlinePackageDeployment(t *testing.T) {
 	t.Setenv("SANDBOX_MAX_DURATION", "oops")
 	if code, err := run(t.Context(), []string{"python-project"}, strings.NewReader(""), io.Discard, io.Discard); code != 1 || err == nil {
 		t.Fatal(code, err)
+	}
+}
+
+func TestTraceCLIInstallsWheelAndCleansWorkspace(t *testing.T) {
+	requireBackend(t)
+	library := os.Getenv("GO_SANDBOX_TEST_PIP_LIBRARY")
+	if library == "" {
+		if err := exec.Command("python3", "-I", "-m", "pip", "--version").Run(); err != nil {
+			t.Skipf("离线安装示例需要 pip：%v", err)
+		}
+	}
+	const wheel = "jmespath-1.1.0-py3-none-any.whl"
+	data, err := os.ReadFile(filepath.Join("..", "..", "..", "script", "builtinwheels", wheel))
+	if err != nil {
+		t.Fatal(err)
+	}
+	house := t.TempDir()
+	if err := os.WriteFile(filepath.Join(house, wheel), data, 0644); err != nil {
+		t.Fatal(err)
+	}
+	lock := fmt.Sprintf("jmespath==1.1.0 --hash=sha256:%x\n", sha256.Sum256(data))
+	if err := os.WriteFile(filepath.Join(house, "requirements.txt"), []byte(lock), 0644); err != nil {
+		t.Fatal(err)
+	}
+	work := t.TempDir()
+	t.Setenv("TMPDIR", work)
+	t.Setenv("SANDBOX_TRACE", "1")
+	t.Setenv("SANDBOX_WHEELHOUSE", house)
+	t.Setenv("SANDBOX_PIP_LIBRARY", library)
+	const source = `from pathlib import Path
+import jmespath
+assert Path(jmespath.__file__).is_relative_to(Path.cwd() / "deps")
+print(jmespath.search("total", {"total": 41}))
+`
+	var out, stderr bytes.Buffer
+	code, err := run(t.Context(), []string{"python-project"}, strings.NewReader(source), &out, &stderr)
+	if err != nil || code != 0 || out.String() != "41\n" {
+		t.Fatalf("exit=%d stdout=%q stderr=%q error=%v", code, out.String(), stderr.String(), err)
+	}
+	for _, want := range []string{work, "deps", "jmespath", "python-project"} {
+		if !strings.Contains(stderr.String(), want) {
+			t.Fatalf("跟踪日志缺少 %q：%q", want, stderr.String())
+		}
+	}
+	entries, err := os.ReadDir(work)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("调用结束后的工作卷：%v，错误 %v", entries, err)
 	}
 }

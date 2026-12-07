@@ -84,7 +84,11 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 			code, err = 1, errors.Join(err, closeErr)
 		}
 	}()
-	result, err := engine.Run(ctx, args[0], data, sandbox.Streams{Stdout: stdout, Stderr: stderr})
+	var trace io.Writer
+	if os.Getenv("SANDBOX_TRACE") == "1" {
+		trace = stderr
+	}
+	result, err := engine.RunWithTrace(ctx, args[0], data, sandbox.Streams{Stdout: stdout, Stderr: stderr}, trace)
 	if err != nil {
 		return 1, err
 	}
