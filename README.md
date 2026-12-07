@@ -87,6 +87,33 @@ printf '%s\n' 'echo hello' | go run ./runscript shell
 
 [解释器配置、在线或离线安装与部署示例](examples/service/runscript/README.md)
 
+### 在本机 macOS 复用已有的 Python 包
+
+在 Mac 上直接运行 Go 服务时，默认沙箱解释器使用 Xcode 或 Command Line Tools 的 Python。标准库（例如 `json`、`csv`）可以直接导入。对于这个解释器下通过 `pip install --user` 安装的包，用 `/usr/bin/python3 -m site --user-site` 找到宿主包目录，将它作为只读的 `PackagesDir`，以 `python` 模式执行。授权范围包含该目录下的所有包和文件。
+
+下例适用于 pandas 和 NumPy 已经安装在 Apple Python 用户目录的 Mac。从仓库根目录执行，可以看到解释器版本、实际加载路径和计算结果：
+
+```sh
+cd examples/service
+SANDBOX_PYTHON_PACKAGES="$(/usr/bin/python3 -m site --user-site)" \
+SANDBOX_TRACE=1 go run ./runscript python <<'PY'
+import sys, sysconfig
+from pathlib import Path
+
+# 部分 Mac 的 pandas 依赖 Xcode 自带的 six。把它所在的目录加入搜索路径。
+sys.path.append(str(Path(sysconfig.get_path("stdlib")) / "site-packages"))
+import pandas as pd
+
+print(sys.version.split()[0], pd.__version__)
+print(pd.__file__)
+print(pd.Series([2, 3, 5]).sum())
+PY
+```
+
+脚本应打印宿主 pandas 的路径以及结果 `10`。执行过程无需联网或调用 pip，工作区回收后宿主的包仍然保留。示例中的路径追加只影响 Python 的模块查找范围，Xcode 标准库目录已由默认后端授权只读。依赖都在同一用户目录的包（例如独立安装的 NumPy）可直接导入。
+
+业务服务直接引用 Go 库时，把上面查询到的绝对路径传给 `script.PythonConfig{PackagesDir: packagesDir}`。该目录需要与沙箱解释器版本和 CPU 架构兼容；使用 Homebrew 或虚拟环境中的原生扩展时，先核对两边的 Python。运行在 Docker Desktop 的 Linux 服务应使用镜像内的 Linux 版包。[业务镜像预装示例](#让业务镜像自带-pandas任务离线运行)
+
 ### 让业务镜像自带 pandas，任务离线运行
 
 对于每个任务都需要的 pandas、NumPy，可在构建镜像时安装一次。示例 Dockerfile 将完整依赖目录复制到业务镜像的 `/opt/sandbox-python`，保留业务镜像原有的启动命令。将 `my-service:base` 替换为你自己的镜像标签。示例假设该镜像基于 Ubuntu 24.04，含 `/usr/bin/python3`（3.12）、所需系统动态库和可运行的 `nsjail`。构建阶段和运行阶段应使用相同的 Python 次版本、发行版和 CPU 架构，以便加载 pandas、NumPy 的原生扩展。[Dockerfile](examples/service/runscript/pandas/Dockerfile) · [示例 requirements.txt](examples/service/runscript/pandas/requirements.txt)
