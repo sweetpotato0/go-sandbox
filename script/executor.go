@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"time"
 
@@ -96,7 +97,13 @@ func New(cfg Config) (*Executor, error) {
 
 // Run 按 shell、python 或 python-project 配置执行原始源码。
 // 调用方从 streams 接收标准输出和标准错误，脚本的非零退出码保存在 Result 中。
-func (e *Executor) Run(ctx context.Context, profile, source string, streams sandbox.Streams) (result sandbox.Result, err error) {
+func (e *Executor) Run(ctx context.Context, profile, source string, streams sandbox.Streams) (sandbox.Result, error) {
+	return e.RunWithTrace(ctx, profile, source, streams, nil)
+}
+
+// RunWithTrace 将本次执行的工作区、pip 输出、脚本状态和最终清理结果同步写入 trace。
+// trace 为 nil 时关闭跟踪。并发调用共享同一日志目标时，调用方需提供并发安全的 writer。
+func (e *Executor) RunWithTrace(ctx context.Context, profile, source string, streams sandbox.Streams, trace io.Writer) (result sandbox.Result, err error) {
 	result.ExitCode = -1
 	if err := e.checkScript(profile, source); err != nil {
 		return result, err
@@ -105,8 +112,15 @@ func (e *Executor) Run(ctx context.Context, profile, source string, streams sand
 	if err != nil {
 		return result, err
 	}
-	defer func() { err = errors.Join(err, s.Close()) }()
-	return s.run(ctx, profile, source, streams)
+	defer func() {
+		closeErr := s.Close()
+		message := "[sandbox] 已删除工作区 %s\n"
+		if closeErr != nil {
+			message = "[sandbox] 工作区清理失败 %s\n"
+		}
+		err = errors.Join(err, closeErr, tracef(trace, message, s.workspace.WorkspacePath()))
+	}()
+	return s.run(ctx, profile, source, streams, trace)
 }
 
 func (e *Executor) checkScript(profile, source string) error {

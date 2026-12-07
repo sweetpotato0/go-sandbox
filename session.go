@@ -144,6 +144,9 @@ type Session struct {
 	cleanup      CleanupFailure // 由 manager.mu 保护。
 }
 
+// WorkspacePath 返回会话工作区在宿主上的绝对路径，供宿主诊断使用。
+func (s *Session) WorkspacePath() string { return s.path }
+
 func (s *Session) ID() string           { return s.id }
 func (s *Session) ExpiresAt() time.Time { return s.expires }
 

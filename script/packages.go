@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/url"
 	"os"
@@ -155,7 +156,7 @@ runpy.run_module("pip", run_name="__main__", alter_sys=True)
 		p.Args = append(p.Args, "-S")
 		p.ReadOnly = append(p.ReadOnly, library)
 	}
-	p.Args = append(p.Args, "-B", "-c", launcher, library)
+	p.Args = append(p.Args, "-u", "-B", "-c", launcher, library)
 	p.Args = append(p.Args, "--isolated", "--disable-pip-version-check", "install")
 	return p, nil
 }
@@ -189,21 +190,25 @@ func checkPackageFile(name string) error {
 	return nil
 }
 
-// 安装输出和脚本输出各自使用一次 Runner 的输出预算。安装日志仅在安装失败时返回。
-func installProject(ctx context.Context, session *sandbox.Session) (time.Duration, error) {
+// 两路 pip 输出由 Runner 串行写入，共用安装命令的额度。保留 stderr 供错误诊断。
+func installProject(ctx context.Context, session *sandbox.Session, trace io.Writer) (time.Duration, error) {
 	var diag bytes.Buffer
-	installed, err := session.Run(ctx, "install-project", nil, sandbox.Streams{Stderr: &diag})
-	if err == nil && installed.ExitCode == 0 {
-		return installed.QueueDuration, nil
+	streams := sandbox.Streams{Stdout: trace, Stderr: &diag}
+	if trace != nil {
+		streams.Stderr = io.MultiWriter(&diag, trace)
 	}
-	if err == nil {
+	installed, err := session.Run(ctx, "install-project", nil, streams)
+	if err == nil && installed.ExitCode != 0 {
 		err = fmt.Errorf("pip 退出码 %d", installed.ExitCode)
 	}
-	diagnostic := strings.TrimSpace(diag.String())
 	if installed.Truncated {
-		diagnostic += "\n安装输出已截断"
+		_, writeErr := io.WriteString(streams.Stderr, "\n安装输出已截断\n")
+		err = errors.Join(err, writeErr)
 	}
-	if diagnostic != "" {
+	if err == nil {
+		return installed.QueueDuration, nil
+	}
+	if diagnostic := strings.TrimSpace(diag.String()); diagnostic != "" {
 		err = fmt.Errorf("%w\n%s", err, diagnostic)
 	}
 	return installed.QueueDuration, fmt.Errorf("项目依赖安装失败：%w", err)

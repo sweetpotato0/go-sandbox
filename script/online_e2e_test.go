@@ -125,8 +125,10 @@ else:
     raise RuntimeError("script unexpectedly connected to the package index")
 print(demo_greeter.message)
 `, index.Listener.Addr().(*net.TCPAddr).Port)
-		if out := runSession(t, s, "python-project", scriptSource); out != "from local wheel\n" {
-			t.Fatal(out)
+		var out, trace bytes.Buffer
+		result, err := s.RunWithTrace(t.Context(), "python-project", scriptSource, sandbox.Streams{Stdout: &out}, &trace)
+		if err != nil || result.ExitCode != 0 || out.String() != "from local wheel\n" || !strings.Contains(trace.String(), "Successfully installed demo-greeter-1.0.0") {
+			t.Fatalf("在线安装结果 %+v，错误 %v，输出 %q，跟踪 %q", result, err, &out, &trace)
 		}
 		indexHits, fileHits := lookups.Load(), downloads.Load()
 		if indexHits == 0 || fileHits == 0 {

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -48,7 +49,7 @@ func TestInstallProfilePinsOfflineArguments(t *testing.T) {
 			grants = append(grants, "/System/Library/CoreServices/SystemVersion.plist")
 		}
 		if dir == "" {
-			if start != 5 || !slices.Equal(p.Args[:3], []string{"-I", "-B", "-c"}) || p.Args[4] != "" {
+			if start != 6 || !slices.Equal(p.Args[:4], []string{"-I", "-u", "-B", "-c"}) || p.Args[5] != "" {
 				t.Fatalf("意外的系统 pip 参数：%q", p.Args)
 			}
 		} else {
@@ -57,7 +58,7 @@ func TestInstallProfilePinsOfflineArguments(t *testing.T) {
 				t.Fatal(err)
 			}
 			grants = append(grants, realLib)
-			if start != 6 || !slices.Equal(p.Args[:4], []string{"-I", "-S", "-B", "-c"}) || p.Args[5] != realLib {
+			if start != 7 || !slices.Equal(p.Args[:5], []string{"-I", "-S", "-u", "-B", "-c"}) || p.Args[6] != realLib {
 				t.Fatalf("意外的独立 pip 参数：%q", p.Args)
 			}
 		}
@@ -186,8 +187,100 @@ func TestInstallationTimeoutIncludesBoundedStderr(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = installProject(t.Context(), s)
+	_, err = installProject(t.Context(), s, nil)
 	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "progress") || strings.Contains(err.Error(), "too-long") || !strings.Contains(err.Error(), "截断") {
 		t.Fatal(err)
+	}
+}
+
+type pipTraceWriter func([]byte) (int, error)
+
+func (f pipTraceWriter) Write(p []byte) (int, error) { return f(p) }
+
+func installLogSession(t *testing.T, program string, outputLimit int64) *sandbox.Session {
+	t.Helper()
+	if runtime.GOOS == "linux" {
+		if _, err := exec.LookPath("nsjail"); err != nil {
+			t.Skip("需要 nsjail")
+		}
+	} else if runtime.GOOS != "darwin" {
+		t.Skip("需要 Linux 或 macOS")
+	}
+	cfg := sandbox.Config{MaxOutputBytes: outputLimit, Profiles: map[string]sandbox.Profile{
+		"install-project": {Program: "/bin/sh", Args: []string{"-c", program}},
+	}}
+	r, err := sandbox.New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(r.Close)
+	m, err := sandbox.NewManager(r, sandbox.ManagerOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := m.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	s, err := m.Create(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func TestInstallationLogsStreamBeforeProcessExit(t *testing.T) {
+	s := installLogSession(t, "printf stdout-step; printf stderr-step >&2; exec /bin/sleep 30", 128)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	var observed bytes.Buffer
+	trace := pipTraceWriter(func(p []byte) (int, error) {
+		n, err := observed.Write(p)
+		if strings.Contains(observed.String(), "stdout-step") && strings.Contains(observed.String(), "stderr-step") {
+			cancel()
+		}
+		return n, err
+	})
+	_, err := installProject(ctx, s, trace)
+	if !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "stderr-step") {
+		t.Fatalf("进程运行时应收到两路安装输出，错误应保留诊断：%v，日志 %q", err, &observed)
+	}
+}
+
+func TestInstallationLogBudgetAndWriteErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name, program              string
+		rejectOutput, rejectNotice bool
+		wantPipErr, wantTruncated  bool
+	}{
+		{"成功后提示截断", "printf 123456789", false, false, false, true},
+		{"失败后提示截断", "printf 123456789 >&2; exit 18", false, false, true, true},
+		{"无法写入安装日志", "printf trace", true, false, false, false},
+		{"无法写入截断提示", "printf 123456789 >&2; exit 18", false, true, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := installLogSession(t, tc.program, 8)
+			var out bytes.Buffer
+			trace := pipTraceWriter(func(p []byte) (int, error) {
+				if tc.rejectOutput || (tc.rejectNotice && bytes.Contains(p, []byte("截断"))) {
+					return 0, io.ErrClosedPipe
+				}
+				return out.Write(p)
+			})
+			_, err := installProject(t.Context(), s, trace)
+			if errors.Is(err, io.ErrClosedPipe) != (tc.rejectOutput || tc.rejectNotice) {
+				t.Fatalf("跟踪输出写入错误：%v", err)
+			}
+			if tc.wantPipErr && (err == nil || !strings.Contains(err.Error(), "18") || !strings.Contains(err.Error(), "12345678") || !strings.Contains(err.Error(), "截断")) {
+				t.Fatalf("丢失 pip 退出状态或诊断：%v", err)
+			}
+			if err != nil && !(tc.wantPipErr || tc.rejectOutput || tc.rejectNotice) {
+				t.Fatal(err)
+			}
+			if tc.wantTruncated && (strings.Contains(out.String(), "9") || !strings.HasPrefix(out.String(), "12345678") || (strings.Contains(out.String(), "截断") == tc.rejectNotice)) {
+				t.Fatalf("安装日志超限或提示错误：%q", &out)
+			}
+		})
 	}
 }

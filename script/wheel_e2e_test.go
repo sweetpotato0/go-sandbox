@@ -87,8 +87,11 @@ func TestPublicExecutorWithPythonDependencies(t *testing.T) {
 		{"python-project", "import demo_greeter\nprint(demo_greeter.message)", "from local wheel\n"},
 		{"python", "import shared_greeter, importlib.util\nassert importlib.util.find_spec('demo_greeter') is None\nprint(shared_greeter.message)", "shared\n"},
 	} {
-		var out, diag bytes.Buffer
-		result, err := e.Run(t.Context(), tc.profile, tc.code, sandbox.Streams{Stdout: &out, Stderr: &diag})
+		var out, diag, trace bytes.Buffer
+		result, err := e.RunWithTrace(t.Context(), tc.profile, tc.code, sandbox.Streams{Stdout: &out, Stderr: &diag}, &trace)
+		if tc.profile == "python-project" && !strings.Contains(trace.String(), "Successfully installed demo-greeter-1.0.0") {
+			t.Fatalf("跟踪缺少真实 pip 安装成功日志：%s", &trace)
+		}
 		if err != nil || result.ExitCode != 0 || out.String() != tc.want || result.Truncated {
 			t.Fatalf("%s 结果 %+v，输出 %q %q，错误 %v", tc.profile, result, &out, &diag, err)
 		}
