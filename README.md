@@ -87,6 +87,41 @@ printf '%s\n' 'echo hello' | go run ./runscript shell
 
 [解释器配置、在线或离线安装与部署示例](examples/service/runscript/README.md)
 
+### 让业务镜像自带 pandas，任务离线运行
+
+对于每个任务都需要的 pandas、NumPy，可在构建镜像时安装一次。示例 Dockerfile 将完整依赖目录复制到业务镜像的 `/opt/sandbox-python`，保留业务镜像原有的启动命令。将 `my-service:base` 替换为你自己的镜像标签。示例假设该镜像基于 Ubuntu 24.04，含 `/usr/bin/python3`（3.12）、所需系统动态库和可运行的 `nsjail`。构建阶段和运行阶段应使用相同的 Python 次版本、发行版和 CPU 架构，以便加载 pandas、NumPy 的原生扩展。[Dockerfile](examples/service/runscript/pandas/Dockerfile) · [示例 requirements.txt](examples/service/runscript/pandas/requirements.txt)
+
+```sh
+# 从仓库根目录构建。新增或升级常用库时，修改 requirements.txt 并重新构建。
+docker build --build-arg SERVICE_IMAGE=my-service:base \
+  -t my-service:with-pandas examples/service/runscript/pandas
+```
+
+服务启动时创建并复用执行器，执行上游源码时选择 **`python`** 模式。下面用脚本打印实际加载的文件，预期位于 `/opt/sandbox-python/pandas/`。此配置默认断网。
+
+```go
+engine, err := script.New(script.Config{
+    Python: script.PythonConfig{PackagesDir: "/opt/sandbox-python"},
+})
+if err != nil {
+    return err
+}
+defer engine.Close()
+
+source := "import pandas as pd\nprint(pd.__file__)\nprint(pd.Series([2, 3, 5]).sum())"
+result, err := engine.RunWithTrace(ctx, "python", source, sandbox.Streams{
+    Stdout: os.Stdout, Stderr: os.Stderr,
+}, os.Stderr)
+if err != nil {
+    return err
+}
+if result.ExitCode != 0 {
+    return fmt.Errorf("脚本退出码 %d", result.ExitCode)
+}
+```
+
+多个任务共用同一份只读依赖。任务返回时，各自的工作区会被清理，镜像中的包保留。使用示例 CLI 时，设置 `SANDBOX_PYTHON_PACKAGES=/opt/sandbox-python` 并执行 `runscript python` 即可。业务项目直接引用 Go 库时，应显式设置上面的 `PackagesDir` 字段。`python-project` 用于单独安装项目依赖，它的包搜索路径包括会话内的 `deps/` 和已开启的内置库。
+
 ### 在线安装 pandas 并执行脚本
 
 下例使用 Python 3.9–3.12 和 pip，从 PyPI 安装 pandas 与 NumPy，然后用 pandas 对订单金额按地区求和。Linux 需要将 `nsjail` 和 `sandbox-net` 放在服务进程的 `PATH` 中。[平台后端](#平台后端)
@@ -134,6 +169,53 @@ cfg := script.Config{
 ```
 
 只给 pip 联网时，省略上例的 `cfg.Network`。若脚本只访问特定 API，可将 `"python-project"` 的策略设为 `sandbox.NetworkPolicy{Allow: []string{"api.example.com:443"}}`，并填入实际主机和端口。将 `cfg` 传给 `script.New` 后，用 `engine.Run(ctx, "python-project", source, streams)` 执行源码。同一会话内安装成功的依赖可供后续步骤复用。[完整 Go 配置与部署选项](examples/service/runscript/README.md#在线安装-pandas包源由宿主选择)
+
+### 查看 pip 安装、脚本执行和工作区回收
+
+从仓库根目录运行以下命令。终端会实时显示 pip 的下载和安装日志、依赖目录、脚本退出码和清理结果。重定向后的 `result.txt` 只包含脚本的标准输出。
+
+```sh
+cd examples/service
+SANDBOX_TRACE=1 SANDBOX_PIP_ALLOW='*' \
+SANDBOX_PIP_REQUIREMENTS="$PWD/runscript/pandas/requirements.txt" \
+SANDBOX_MAX_DURATION=3m \
+go run ./runscript python-project < runscript/pandas/sample.py > result.txt
+cat result.txt
+```
+
+下面是一次实际运行的日志节选，临时路径已简写。最后一行成功后，宿主上的这个目录已删除。
+
+```text
+[sandbox] 工作区 …/go-sandbox-sessions-…/<会话ID>
+[pip] 安装目录 …/go-sandbox-sessions-…/<会话ID>/deps
+Collecting pandas==2.2.3
+  Downloading pandas-2.2.3-cp39-cp39-macosx_11_0_arm64.whl (11.3 MB)
+…
+[sandbox] 执行 python-project
+[sandbox] 脚本退出码 0
+[sandbox] 已删除工作区 …/go-sandbox-sessions-…/<会话ID>
+```
+
+每次运行的日志都会给出**宿主工作区绝对路径**。pip 将 pandas 及其依赖安装到该工作区的 `deps/` 子目录，安装成功后才运行脚本。要从脚本内核实导入路径，可执行 `import pandas; print(pandas.__file__)`，Linux 沙箱内通常显示 `/workspace/deps/pandas/__init__.py`。上例的 `result.txt` 在宿主当前目录，工作区清理后仍可读取，内容为 `{'east': 35, 'west': 7}`。
+
+业务服务可以逐次指定日志写入器。下面的 `engine` 使用上节的 pip 配置，`source` 是上游提供的脚本。
+
+```go
+var stdout, stderr bytes.Buffer
+result, err := engine.RunWithTrace(ctx, "python-project", source, sandbox.Streams{
+    Stdout: &stdout,
+    Stderr: &stderr,
+}, os.Stderr)
+if err != nil {
+    return err
+}
+if result.ExitCode != 0 {
+    return fmt.Errorf("脚本退出码 %d：%s", result.ExitCode, stderr.String())
+}
+```
+
+- **执行一次**用 `engine.Run` 或 `engine.RunWithTrace`。两者都会在返回前尝试删除工作区，安装或脚本失败也会清理。`[sandbox] 已删除工作区` 表示清理成功，随工作区写入的脚本、依赖和产物一起删除。需要长期保留的结果，可从输出流写入业务存储。
+- **跨步骤复用**用 `engine.NewSession(ctx)`，再多次调用 `session.RunWithTrace`。同一会话首次成功安装后复用 `deps/`。文件产物用 `session.ReadFile` 导出，再调用 `session.Close()` 并检查错误。会话到期或执行器关闭也会触发回收。清理失败可通过执行器的 `PendingCleanup()` 查看。
 
 ### 同一业务任务连续执行 Python 和 Shell
 

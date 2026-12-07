@@ -50,6 +50,12 @@ result, err := e.Run(ctx, "python-project", source, sandbox.Streams{
 
 通过 Go 库运行任务时，`result.Signal` 返回操作系统确认的终止信号编号，正常退出时为 0。例如程序主动 `exit 137` 会得到 `ExitCode=137, Signal=0`。实际收到 SIGKILL 则为 `Signal=9`，原有 `ExitCode` 在 Linux 上为 137，在 macOS 上为 -1。示例 CLI 对两者都返回 shell 约定的 137。超时和取消请先检查 Go 的 `error`。
 
+## 观察执行过程
+
+将 `SANDBOX_TRACE=1` 加在命令前，标准错误会显示宿主工作区、当前阶段、退出状态和清理结果。`python-project` 还会输出安装到的 `deps/` 目录，以及 pip 在安装期间写出的日志。业务结果可以从标准输出单独读取。pip 每次安装的两路输出共用 `MaxOutputBytes` 配额，脚本执行另有相同额度。Go 调用方通过 `Executor.RunWithTrace` 或 `Session.RunWithTrace` 的末尾参数指定用于记录过程的 `io.Writer`。[在线安装 pandas 并观察工作区回收](../../../README.md#查看-pip-安装脚本执行和工作区回收)
+
+一次性运行结束时会回收工作区和其中的依赖。需要读取文件产物或复用依赖时，使用显式会话，在调用 `Close` 前通过 `ReadFile` 取回文件。
+
 ## 启动时验证执行环境
 
 在进程开始接收任务前，可以对实际使用的模式调用 `e.Check(ctx, "shell")`、`e.Check(ctx, "python")` 或 `e.Check(ctx, "python-project")`。探针经正常的执行队列运行一个固定短脚本，检查解释器的输出，并在返回前关闭临时会话。如配置了网络白名单，沙箱会启动对应的本地代理；业务目标的可达性由调用该目标的业务请求验证。`python-project` 探针会在临时工作区安装一次锁定依赖，适合部署验收。可用 `context.WithTimeout` 限制探测的排队与执行总时间。
@@ -192,6 +198,7 @@ config := script.Config{
 | `SANDBOX_PIP_CA` | `Python.Index.CAFile` | 私有 HTTPS 索引的 PEM CA 文件绝对路径。 |
 | `SANDBOX_SCRIPT_ALLOW` | `Config.Network` | 命令行示例的脚本出口，语法同安装白名单，默认离线。 |
 | `SANDBOX_MAX_DURATION` | `Config.MaxDuration` | 每条命令的时限，例如 `3m`。 |
+| `SANDBOX_TRACE` | `RunWithTrace` 的最后一个参数 | 设为 `1` 将执行过程和实时 pip 日志写到标准错误。 |
 | `SANDBOX_PYTHON_BUILTINS` | `Builtins` | 设为 `1` 启用随 Go 库分发的 jmespath 和 tabulate。 |
 | `SANDBOX_PYTHON` | `Program` | 受信 Python 可执行文件的绝对路径。Linux 默认使用 `/usr/bin/python3`，macOS 自动查找 Xcode 或 Command Line Tools 的 Python framework。 |
 | `SANDBOX_PYTHON_READONLY` | `ReadOnly` | 解释器需要的额外只读路径。命令行在 Linux 和 macOS 上使用冒号分隔，Go API 使用字符串切片。自定义 Python 时按其安装布局授权标准库和动态库。 |
