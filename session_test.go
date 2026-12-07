@@ -45,13 +45,17 @@ func TestSessionCapacityAndCleanup(t *testing.T) {
 	if _, err := m.Create(t.Context()); !errors.Is(err, ErrBusy) {
 		t.Fatal(err)
 	}
-	if info, err := os.Stat(a.path); err != nil || info.Mode().Perm() != 0700 {
+	work := a.WorkspacePath()
+	if !filepath.IsAbs(work) || filepath.Base(work) != a.ID() {
+		t.Fatalf("工作区路径 %q 与会话 %s 不一致", work, a.ID())
+	}
+	if info, err := os.Stat(work); err != nil || info.Mode().Perm() != 0700 {
 		t.Fatal(info, err)
 	}
 	if err := a.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(a.path); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(work); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal(err)
 	}
 	if _, err := m.Lookup(a.ID()); !errors.Is(err, ErrNotFound) {
