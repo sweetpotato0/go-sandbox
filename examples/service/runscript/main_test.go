@@ -16,7 +16,7 @@ import (
 	"testing/iotest"
 	"time"
 
-	"example.com/go-sandbox"
+	"github.com/sweetpotato0/go-sandbox"
 )
 
 func requireBackend(t *testing.T) {

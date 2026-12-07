@@ -6,6 +6,6 @@
 
 ## 实现结果
 
-业务服务可直接导入 `example.com/go-sandbox/script`，在启动时通过 `script.Config` 指定解释器、预装依赖、离线 wheel 仓库与资源限制，之后复用同一个执行器。三种模式均从调用方接收原始源码，将脚本的两路输出写入调用方提供的流。独立示例改为 `runscript <模式> < 源文件`。
+业务服务可直接导入 `github.com/sweetpotato0/go-sandbox/script`，在启动时通过 `script.Config` 指定解释器、预装依赖、离线 wheel 仓库与资源限制，之后复用同一个执行器。三种模式均从调用方接收原始源码，将脚本的两路输出写入调用方提供的流。独立示例改为 `runscript <模式> < 源文件`。
 
 macOS arm64 上根模块全量竞态测试通过，新 script 包语句覆盖率 93.0%。Ubuntu arm64 上实际使用 nsjail 执行 Python、Shell 和 pip，完成 12 个 script 测试，覆盖率 91.1%。两端均验证了本地 wheel 安装和哈希错误时提前退出。独立 Go 示例已通过原始标准输入、两路输出和退出码验证。

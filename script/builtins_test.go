@@ -9,7 +9,7 @@ import (
 	"testing"
 	"testing/fstest"
 
-	"example.com/go-sandbox"
+	"github.com/sweetpotato0/go-sandbox"
 )
 
 func TestBuiltinWheelHashes(t *testing.T) {

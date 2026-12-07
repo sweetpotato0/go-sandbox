@@ -1,6 +1,6 @@
 # 执行 Python 或 Shell 源码
 
-`runscript` 的第一个参数选择执行方式，标准输入提供原始脚本。命令将脚本的标准输出和标准错误分别写到对应的输出流，并返回解释器退出码。示例依赖共享的 Go 子包 `example.com/go-sandbox/script`。[命令行入口](main.go) · [Python 运行配置](../../../script/python.go)
+`runscript` 的第一个参数选择执行方式，标准输入提供原始脚本。命令将脚本的标准输出和标准错误分别写到对应的输出流，并返回解释器退出码。示例依赖共享的 Go 子包 `github.com/sweetpotato0/go-sandbox/script`。[命令行入口](main.go) · [Python 运行配置](../../../script/python.go)
 
 ## 运行脚本
 

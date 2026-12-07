@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	sandbox "example.com/go-sandbox"
+	sandbox "github.com/sweetpotato0/go-sandbox"
 )
 
 // Exercise the same API and native runtime an embedding service uses.

@@ -11,8 +11,8 @@ import (
 	"os/signal"
 	"syscall"
 
-	"example.com/go-sandbox"
-	"example.com/go-sandbox/script"
+	"github.com/sweetpotato0/go-sandbox"
+	"github.com/sweetpotato0/go-sandbox/script"
 )
 
 const tableScript = `import json

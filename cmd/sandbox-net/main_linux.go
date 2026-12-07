@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"example.com/go-sandbox/internal/netlaunch"
+	"github.com/sweetpotato0/go-sandbox/internal/netlaunch"
 )
 
 func main() {

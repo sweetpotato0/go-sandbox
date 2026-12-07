@@ -8,7 +8,7 @@ import (
 	"math"
 	"time"
 
-	"example.com/go-sandbox"
+	"github.com/sweetpotato0/go-sandbox"
 )
 
 // Config 由宿主服务在启动时设置。零值配置适合运行短脚本。

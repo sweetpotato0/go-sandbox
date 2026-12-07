@@ -8,7 +8,7 @@ import (
 	"syscall"
 	"testing"
 
-	sandbox "example.com/go-sandbox"
+	sandbox "github.com/sweetpotato0/go-sandbox"
 )
 
 func TestHTTPSignalExecutionAndRestart(t *testing.T) {

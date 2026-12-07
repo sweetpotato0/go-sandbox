@@ -13,8 +13,8 @@ import (
 	"syscall"
 	"time"
 
-	"example.com/go-sandbox"
-	"example.com/go-sandbox/script"
+	"github.com/sweetpotato0/go-sandbox"
+	"github.com/sweetpotato0/go-sandbox/script"
 )
 
 const sourceLimit = 64 << 10

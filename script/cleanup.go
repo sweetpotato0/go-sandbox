@@ -1,6 +1,6 @@
 package script
 
-import "example.com/go-sandbox"
+import "github.com/sweetpotato0/go-sandbox"
 
 // PendingCleanup 返回该执行器下待清理的工作区及最近错误。
 func (e *Executor) PendingCleanup() map[string]sandbox.CleanupFailure {

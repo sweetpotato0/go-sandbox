@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"example.com/go-sandbox"
-	"example.com/go-sandbox/script"
+	"github.com/sweetpotato0/go-sandbox"
+	"github.com/sweetpotato0/go-sandbox/script"
 )
 
 func sessionExecutor(t *testing.T, cfg script.Config) *script.Executor {

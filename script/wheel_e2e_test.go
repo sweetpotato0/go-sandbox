@@ -12,8 +12,8 @@ import (
 	"strings"
 	"testing"
 
-	"example.com/go-sandbox"
-	"example.com/go-sandbox/script"
+	"github.com/sweetpotato0/go-sandbox"
+	"github.com/sweetpotato0/go-sandbox/script"
 )
 
 // 创建包含完整 RECORD 和 SHA-256 锁文件的纯 Python wheel，测试可离线运行。

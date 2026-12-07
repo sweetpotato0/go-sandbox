@@ -18,7 +18,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"example.com/go-sandbox"
+	"github.com/sweetpotato0/go-sandbox"
 )
 
 const outputLimit = 64 << 10

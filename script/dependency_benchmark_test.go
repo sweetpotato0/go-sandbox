@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"example.com/go-sandbox"
-	"example.com/go-sandbox/script"
+	"github.com/sweetpotato0/go-sandbox"
+	"github.com/sweetpotato0/go-sandbox/script"
 )
 
 // 分别运行各子基准可获得独立的子进程内存高水位。所有样本使用同一版真实 wheel。

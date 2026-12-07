@@ -14,7 +14,7 @@ import (
 	"syscall"
 	"time"
 
-	sandbox "example.com/go-sandbox"
+	sandbox "github.com/sweetpotato0/go-sandbox"
 )
 
 type settings struct {

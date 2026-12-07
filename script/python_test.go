@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"example.com/go-sandbox"
+	"github.com/sweetpotato0/go-sandbox"
 )
 
 func TestPythonDeploymentOverrides(t *testing.T) {

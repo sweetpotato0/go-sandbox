@@ -5,7 +5,7 @@ import (
 	"context"
 	"encoding/pem"
 	"errors"
-	"example.com/go-sandbox"
+	"github.com/sweetpotato0/go-sandbox"
 	"io"
 	"net/http"
 	"net/http/httptest"

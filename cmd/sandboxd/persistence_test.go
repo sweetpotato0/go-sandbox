@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	sandbox "example.com/go-sandbox"
+	sandbox "github.com/sweetpotato0/go-sandbox"
 )
 
 func TestTerminalWriteFailureRetriesWithoutReexecution(t *testing.T) {

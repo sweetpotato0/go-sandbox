@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	sandbox "example.com/go-sandbox"
+	sandbox "github.com/sweetpotato0/go-sandbox"
 )
 
 type sessionSettings struct {

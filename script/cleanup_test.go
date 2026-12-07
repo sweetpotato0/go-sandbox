@@ -4,8 +4,8 @@ import (
 	"errors"
 	"testing"
 
-	"example.com/go-sandbox"
-	"example.com/go-sandbox/script"
+	"github.com/sweetpotato0/go-sandbox"
+	"github.com/sweetpotato0/go-sandbox/script"
 )
 
 func TestScriptCleanupStatus(t *testing.T) {

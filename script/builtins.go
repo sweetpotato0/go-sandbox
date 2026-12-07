@@ -9,7 +9,7 @@ import (
 	"slices"
 	"sync"
 
-	"example.com/go-sandbox"
+	"github.com/sweetpotato0/go-sandbox"
 )
 
 //go:embed builtinwheels/*.whl

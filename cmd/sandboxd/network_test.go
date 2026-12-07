@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	sandbox "example.com/go-sandbox"
+	sandbox "github.com/sweetpotato0/go-sandbox"
 )
 
 // Exercise the real HTTP API, native sandboxed process, proxy and HTTP origins.

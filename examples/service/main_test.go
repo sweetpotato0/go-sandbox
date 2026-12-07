@@ -10,7 +10,7 @@ import (
 	"testing"
 	"testing/iotest"
 
-	"example.com/go-sandbox"
+	"github.com/sweetpotato0/go-sandbox"
 )
 
 func TestCopyWorkflow(t *testing.T) {

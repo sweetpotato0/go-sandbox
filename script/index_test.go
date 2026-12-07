@@ -6,7 +6,7 @@ import (
 	"slices"
 	"testing"
 
-	"example.com/go-sandbox"
+	"github.com/sweetpotato0/go-sandbox"
 )
 
 func TestProjectIndexConfiguration(t *testing.T) {

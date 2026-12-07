@@ -5,7 +5,7 @@ import (
 	"context"
 	"fmt"
 
-	"example.com/go-sandbox"
+	"github.com/sweetpotato0/go-sandbox"
 )
 
 // Check 在一次性工作区执行固定探针，验证指定模式能够建立隔离并运行解释器。

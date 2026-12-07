@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	"example.com/go-sandbox"
+	"github.com/sweetpotato0/go-sandbox"
 )
 
 // wheel 和锁文件都由部署方准备。安装进程使用单独的无网络配置，

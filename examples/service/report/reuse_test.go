@@ -7,8 +7,8 @@ import (
 	"testing"
 	"testing/iotest"
 
-	"example.com/go-sandbox"
-	"example.com/go-sandbox/script"
+	"github.com/sweetpotato0/go-sandbox"
+	"github.com/sweetpotato0/go-sandbox/script"
 )
 
 func TestSharedExecutorAndFiles(t *testing.T) {

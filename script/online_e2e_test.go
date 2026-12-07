@@ -22,8 +22,8 @@ import (
 	"testing"
 	"time"
 
-	"example.com/go-sandbox"
-	"example.com/go-sandbox/script"
+	"github.com/sweetpotato0/go-sandbox"
+	"github.com/sweetpotato0/go-sandbox/script"
 )
 
 // 索引和 wheel 使用不同的 TLS 端口，两次访问都须经过真实沙箱的 HTTPS 代理。

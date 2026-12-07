@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	sandbox "example.com/go-sandbox"
+	sandbox "github.com/sweetpotato0/go-sandbox"
 )
 
 func TestSnapshotIOFailuresPreserveGeneration(t *testing.T) {

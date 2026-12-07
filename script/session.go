@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"example.com/go-sandbox"
+	"github.com/sweetpotato0/go-sandbox"
 )
 
 // Session 在同一工作区中连续执行源码和传输文件。每段源码在新进程中运行。

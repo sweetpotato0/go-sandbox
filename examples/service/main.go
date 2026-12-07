@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"example.com/go-sandbox"
+	"github.com/sweetpotato0/go-sandbox"
 )
 
 func main() {

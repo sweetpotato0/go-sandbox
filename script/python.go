@@ -8,7 +8,7 @@ import (
 	"runtime"
 	"slices"
 
-	"example.com/go-sandbox"
+	"github.com/sweetpotato0/go-sandbox"
 )
 
 // PythonConfig 由调用方指定 Python 解释器及其可读取的依赖。

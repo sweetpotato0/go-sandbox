@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	sandbox "example.com/go-sandbox"
+	sandbox "github.com/sweetpotato0/go-sandbox"
 )
 
 func newScriptTestManager(t *testing.T, outputLimit int64) (*sandbox.Manager, string) {

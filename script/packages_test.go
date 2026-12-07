@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"example.com/go-sandbox"
+	"github.com/sweetpotato0/go-sandbox"
 )
 
 func TestInstallProfilePinsOfflineArguments(t *testing.T) {
